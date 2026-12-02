@@ -35,7 +35,7 @@ from requests.adapters import HTTPAdapter
 from mcperf.core.config import ScenarioConfig
 from mcperf.core.credentials import UserClaimer, load_users_csv
 from mcperf.locust.batch import run_batch
-from mcperf.locust.http import authenticated_get, signin
+from mcperf.locust.http import authenticated_get, authenticated_post, signin
 
 
 class MontyCloudUser(HttpUser):
@@ -128,6 +128,11 @@ class MontyCloudUser(HttpUser):
             self.client, self.token, path, name, self.cfg.api.timeout, self.log, params=params,
         )
 
+    def api_post(self, path: str, name: str, json_body: Any | None = None) -> dict[str, Any]:
+        return authenticated_post(
+            self.client, self.token, path, name, self.cfg.api.timeout, self.log, json_body=json_body,
+        )
+
     @property
     def label(self) -> str:
         """How this user is identified in log lines."""
@@ -140,6 +145,10 @@ class MontyCloudUser(HttpUser):
     def call(self, path: str, name: str, params: dict[str, Any] | None = None) -> Callable[[], dict[str, Any]]:
         """A not-yet-sent GET, for building batches without lambdas."""
         return partial(self.api_get, path, name, params)
+
+    def call_post(self, path: str, name: str, json_body: Any | None = None) -> Callable[[], dict[str, Any]]:
+        """A not-yet-sent POST, for building batches without lambdas."""
+        return partial(self.api_post, path, name, json_body)
 
     def run_batch(self, callables: Iterable[Callable[[], object]]) -> None:
         run_batch(callables)

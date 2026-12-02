@@ -115,6 +115,36 @@ def authenticated_get(
     return body
 
 
+def authenticated_post(
+    client,
+    token: str | None,
+    path: str,
+    name: str,
+    timeout: int,
+    log: logging.Logger | None = None,
+    json_body: Any | None = None,
+) -> dict[str, Any]:
+    """POST with the session token. Returns the parsed JSON body, or {} on error."""
+    log = log or _default_logger
+    headers: dict[str, str] = {"authorization": token} if token else {}
+
+    body: dict[str, Any] = {}
+    with client.post(
+        path, json=json_body, headers=headers, name=name, catch_response=True, timeout=timeout,
+    ) as resp:
+        if resp.status_code >= 400:
+            resp.failure(f"HTTP {resp.status_code}")
+            log.warning("FAIL  %-60s  →  HTTP %d", name, resp.status_code)
+        else:
+            try:
+                body = resp.json() or {}
+                resp.success()
+            except Exception:
+                resp.failure("Response is not valid JSON")
+                body = {}
+    return body
+
+
 def raw_header_get(
     client,
     headers: dict[str, str],

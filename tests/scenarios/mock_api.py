@@ -27,6 +27,10 @@ BODIES: dict[str, dict[str, Any]] = {
     "/health/api/v1/events/events": {"HealthEvents": [{"Id": "ev-1"}]},
     "/day2/api/v1/tenants": {"Tenants": [{"ID": "t1"}, {"ID": "t2"}]},
     "/day2/api/v1/organizations": {"Organizations": [{"ID": "o1"}]},
+    "/analytics/api/v1/customer/aggregated/tenants": {
+        "total_count": 1, "offset": 0, "limit": 10,
+        "rows": [{"tenant_id": "tenant-1", "parent_tenant_id": ""}],
+    },
 }
 SUFFIX_BODIES: dict[str, dict[str, Any]] = {
     "/assessments": {"Assessments": [{"ID": "a1"}]},
@@ -51,6 +55,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.hits[("POST", self.path)] += 1
         if self.path == "/auth/signin":
             return self._reply(200, {"Token": TOKEN})
+        if self.path.endswith("/export"):
+            if self.headers.get("authorization") != TOKEN:
+                return self._reply(401, {})
+            return self._reply(200, {"ExportId": "exp-1", "Status": "PROCESSING"})
         return self._reply(404, {})
 
     def do_GET(self):  # noqa: N802

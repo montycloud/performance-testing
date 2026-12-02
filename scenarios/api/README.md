@@ -9,6 +9,7 @@ MontyCloud API. Calls inside a batch fire in parallel; batches run in order.
 | Cost Dashboard | `scenarios/api/cost_dashboard/locustfile.py` | `mcperf/api/cost_dashboard.py` | 4 batches, Total Spend and Spend Trend once per date-range preset; optional v1-vs-v2 Redshift Data API A/B comparison |
 | Inventory | `scenarios/api/inventory/locustfile.py` | `mcperf/api/inventory.py` | `/org/inventory-summary` by account, region and resource type |
 | Day2SDK | `scenarios/api/day2sdk/locustfile.py` | `mcperf/api/day2sdk.py` | Day2SDK public API GETs, grouped by API tag, key-pair auth |
+| MSP Ops | `scenarios/api/msp_ops/locustfile.py` | `mcperf/api/msp_ops.py` | 6 batches: Customer Overview, Tenant List (view switches), Account List (summary, provider filters), Tenant Detail |
 
 Each scenario folder holds a one-call `locustfile.py` and its `config.yaml`.
 
@@ -98,7 +99,7 @@ python -m mcperf.reporting.locust_report --csv reports/journey_stats.csv
 ```
 
 Every request name starts with a section prefix — `[Auth]`, `[HomePage]`, `[WAFR]`,
-`[Health]`, `[Chat]`, `[Cost]`, `[Inventory]`, `[Day2SDK]` — and the custom report
+`[Health]`, `[Chat]`, `[Cost]`, `[Inventory]`, `[Day2SDK]`, `[MSPOps]` — and the custom report
 groups rows by it. URLs with IDs use template names (`.../workload/{id}/findings`)
 so repeated calls aggregate.
 
@@ -146,6 +147,38 @@ Endpoints with no v2 counterpart (lookup, region-summary, cost-by-charge-type,
 lookup-tag-keys, resource-count) are unaffected. The custom HTML report adds a
 "v1 vs v2 Comparison" table (avg response time delta, ms and %) when both rows
 are present; default `false` has zero impact on existing v1-only runs/reports.
+
+## MSP Ops details
+
+Replays the MSP Ops dashboard waterfall (customer/tenant/account analytics
+endpoints), derived from two independent HAR captures:
+
+1. **Customer Overview bootstrap** — `customer/overview` + `customer/tenants/filter-options`
+   + `customer/aggregated/tenants`, fired in parallel.
+2. **Tenant List view switch** — one call per `msp_ops.views` (default `by_cloud`,
+   `aws`, `azure`), sequential with think time between (tab switching).
+3. **Account List bootstrap** — `customer/accounts/filter-options` +
+   `customer/accounts?status=<msp_ops.account_status>`, in parallel.
+4. **Account List summary** — `customer/accounts/summary`.
+5. **Account List provider filter switch** — one call per `msp_ops.providers`
+   (default `aws`, `azure`), sequential with think time between.
+6. **Tenant Detail** — a `tenant_id` is picked from Batch 1's `aggregated/tenants`
+   response rows (`msp_ops.tenant_selection: random|root|child`), then
+   `tenants/{id}/overview`, then — with probability `msp_ops.accounts_tab_visit_pct`
+   (only one of the two HAR captures showed this call) — `tenants/{id}/accounts`.
+7. **Export** (opt-in via `msp_ops.export.enabled`, default `false`) — `POST
+   customer/{view}/tenants/export` + `POST customer/{view}/accounts/export` per
+   configured `msp_ops.export.views` (default `aggregated`, `by_cloud`, `aws`,
+   `azure`) and `msp_ops.export.formats` (default `XLSX`), async-triggering an
+   export. This call is made internally and never appears in a browser HAR
+   capture, so the request body (`{"Format": <format>}`) is a best guess —
+   verify against a real capture or API spec before trusting results, then
+   flip `export.enabled: true`.
+
+`msp_ops.account_status: "connected"` (lowercase) matches what the browser
+actually sends; the accounts list filter only matches rows whose stored status
+is exactly `"Connected"` (capitalized), so this is intentionally replicating
+real traffic, not a typo.
 
 ## Adding a scenario
 
