@@ -126,7 +126,11 @@ def authenticated_post(
 ) -> dict[str, Any]:
     """POST with the session token. Returns the parsed JSON body, or {} on error."""
     log = log or _default_logger
-    headers: dict[str, str] = {"authorization": token} if token else {}
+    # Unlike authenticated_get's raw-token header, POST endpoints (currently
+    # only MSP Ops export) were confirmed via curl to require the standard
+    # "Bearer <token>" scheme — safe to diverge here since authenticated_post
+    # has no other callers today.
+    headers: dict[str, str] = {"authorization": f"Bearer {token}"} if token else {}
 
     body: dict[str, Any] = {}
     with client.post(

@@ -105,36 +105,83 @@ def test_day2sdk_all_tags(tmp_path):
 def test_msp_ops(tmp_path):
     overrides = {"load": {"iterations": 2}, "msp_ops": {
         "view_think_time_min": 0, "view_think_time_max": 0,
+        "status_think_time_min": 0, "status_think_time_max": 0,
         "provider_think_time_min": 0, "provider_think_time_max": 0,
         "tenant_detail_think_time_min": 0, "tenant_detail_think_time_max": 0,
         "accounts_tab_visit_pct": 1.0,
+        "export": {"think_time_min": 0, "think_time_max": 0},
+    }}
+    with mock_api() as (url, hits):
+        proc, rows = run_scenario("msp_ops", tmp_path, url, overrides, users=1)
+    assert_clean(proc, rows)
+    # Batch 1 — Overview bootstrap, once per iteration.
+    assert count(rows, "[MSPOps] customer/overview") == 2
+    assert count(rows, "[MSPOps] customer/accounts/summary (status=connected)") == 2 + 2  # + Batch 5
+    assert count(rows, "[MSPOps] customer/accounts (status=connected, sorted)") == 2
+    for status in ("connected", "connection_errors", "action_required"):
+        assert count(rows, f"[MSPOps] customer/accounts (onboarded, status={status})") == 2
+    assert count(rows, "[MSPOps] customer/aggregated/tenants") == 2
+    assert count(rows, "[MSPOps] customer/tenants/filter-options") == 2
+    for account_type in ("MANAGEMENT", "MEMBER", "STANDALONE"):
+        assert count(rows, f"[MSPOps] customer/accounts (type={account_type}, cloud_provider=aws)") == 2
+    # Batch 1b (full scan) disabled by default: no extra "(page)" rows.
+    assert not any("(page)" in name for name in rows)
+    # Batch 2 — one call per configured view, once per iteration; aws/azure
+    # also pair a cloud_provider filter-options call.
+    assert count(rows, "[MSPOps] customer/by_cloud/tenants") == 2
+    assert count(rows, "[MSPOps] customer/aws/tenants") == 2
+    assert count(rows, "[MSPOps] customer/azure/tenants") == 2
+    assert count(rows, "[MSPOps] customer/tenants/filter-options (cloud_provider=aws)") == 2
+    assert count(rows, "[MSPOps] customer/tenants/filter-options (cloud_provider=azure)") == 2
+    # Batch 3 — accounts bootstrap (filter-options + first configured status).
+    # Batch 1 already fires one base accounts/filter-options call too (same name).
+    assert count(rows, "[MSPOps] customer/accounts/filter-options") == 2 + 2
+    assert count(rows, "[MSPOps] customer/accounts (status=connected)") == 2
+    # Batch 4 — status tabs for the remaining configured statuses.
+    for status in ("pending", "connection_errors", "action_required"):
+        assert count(rows, f"[MSPOps] customer/accounts (status={status})") == 2
+    # Batch 5 — summary, one call per configured status.
+    for status in ("pending", "connection_errors", "action_required"):
+        assert count(rows, f"[MSPOps] customer/accounts/summary (status={status})") == 2
+    # Batch 6 — one provider group per configured provider.
+    for provider in ("aws", "azure"):
+        assert count(rows, f"[MSPOps] customer/accounts/filter-options (cloud_provider={provider})") == 2
+        assert count(rows, f"[MSPOps] customer/accounts (status=connected, cloud_provider={provider})") == 2
+        for status in ("pending", "connection_errors", "action_required"):
+            assert count(rows, f"[MSPOps] customer/accounts (status={status}, cloud_provider={provider})") == 2
+    # Batch 7 — tenant detail; accounts_tab_visit_pct=1.0 forces the accounts call too.
+    assert count(rows, "[MSPOps] tenants/{id}/overview") == 2
+    assert count(rows, "[MSPOps] tenants/{id}/accounts") == 2
+    # Batch 8 — Export, enabled by default as the final batch; one call per
+    # configured view (shipped default: aggregated, by_cloud, aws, azure) x format (XLS).
+    for view in ("aggregated", "by_cloud", "aws", "azure"):
+        assert count(rows, f"[MSPOps] customer/{view}/tenants/export (format=XLS)") == 2
+        assert count(rows, f"[MSPOps] customer/{view}/accounts/export (format=XLS)") == 2
+        assert hits[("POST", f"/analytics/api/v1/customer/{view}/tenants/export")] == 2
+        assert hits[("POST", f"/analytics/api/v1/customer/{view}/accounts/export")] == 2
+    reports = list(tmp_path.glob("custom_msp_ops_*.html"))
+    assert len(reports) == 1
+    assert "MSP Ops" in reports[0].read_text(encoding="utf-8")
+
+
+def test_msp_ops_overview_full_scan(tmp_path):
+    overrides = {"load": {"iterations": 1}, "msp_ops": {
+        "view_think_time_min": 0, "view_think_time_max": 0,
+        "status_think_time_min": 0, "status_think_time_max": 0,
+        "provider_think_time_min": 0, "provider_think_time_max": 0,
+        "tenant_detail_think_time_min": 0, "tenant_detail_think_time_max": 0,
+        "batch_think_time_min": 0, "batch_think_time_max": 0,
+        "accounts_tab_visit_pct": 0.0,
+        "overview_full_scan": {"enabled": True},
+        "export": {"enabled": False},
     }}
     with mock_api() as (url, _hits):
         proc, rows = run_scenario("msp_ops", tmp_path, url, overrides, users=1)
     assert_clean(proc, rows)
-    # Batch 1 — bootstrap, once per iteration.
-    assert count(rows, "[MSPOps] customer/overview") == 2
-    assert count(rows, "[MSPOps] customer/tenants/filter-options") == 2
-    assert count(rows, "[MSPOps] customer/aggregated/tenants") == 2
-    # Batch 2 — one call per configured view, once per iteration.
-    for view in ("by_cloud", "aws", "azure"):
-        assert count(rows, f"[MSPOps] customer/{view}/tenants") == 2
-    # Batch 3 — accounts bootstrap.
-    assert count(rows, "[MSPOps] customer/accounts/filter-options") == 2
-    assert count(rows, "[MSPOps] customer/accounts (status=connected)") == 2
-    # Batch 4 — summary.
-    assert count(rows, "[MSPOps] customer/accounts/summary") == 2
-    # Batch 5 — one call per configured provider.
-    assert count(rows, "[MSPOps] customer/accounts (cloud_provider=aws)") == 2
-    assert count(rows, "[MSPOps] customer/accounts (cloud_provider=azure)") == 2
-    # Batch 6 — tenant detail; accounts_tab_visit_pct=1.0 forces the accounts call too.
-    assert count(rows, "[MSPOps] tenants/{id}/overview") == 2
-    assert count(rows, "[MSPOps] tenants/{id}/accounts") == 2
-    # auth (signin + /auth/user) + 13 calls/iteration * 2 iterations
-    assert count(rows, "Aggregated") == 2 + 13 * 2
-    reports = list(tmp_path.glob("custom_msp_ops_*.html"))
-    assert len(reports) == 1
-    assert "MSP Ops" in reports[0].read_text(encoding="utf-8")
+    # Mock's total_count=250, overview_limit=100 -> offsets 100, 200 (2 extra
+    # pages each), count comes from Batch 1's captured response, not hardcoded.
+    assert count(rows, "[MSPOps] customer/accounts (status=connected, sorted, page)") == 2
+    assert count(rows, "[MSPOps] customer/aggregated/tenants (page)") == 2
 
 
 def test_msp_ops_export(tmp_path):
@@ -146,15 +193,16 @@ def test_msp_ops_export(tmp_path):
         "accounts_tab_visit_pct": 0.0,
         "export": {
             "enabled": True, "think_time_min": 0, "think_time_max": 0,
-            "views": ["aggregated", "aws"], "formats": ["XLSX"],
+            "views": ["aggregated", "aws"], "formats": ["XLS"],
+            "filters": [{"field": "tenant_name", "op": "contains", "value": ["tech"]}],
         },
     }}
     with mock_api() as (url, hits):
         proc, rows = run_scenario("msp_ops", tmp_path, url, overrides, users=1)
     assert_clean(proc, rows)
     for view in ("aggregated", "aws"):
-        assert count(rows, f"[MSPOps] customer/{view}/tenants/export (format=XLSX)") == 1
-        assert count(rows, f"[MSPOps] customer/{view}/accounts/export (format=XLSX)") == 1
+        assert count(rows, f"[MSPOps] customer/{view}/tenants/export (format=XLS)") == 1
+        assert count(rows, f"[MSPOps] customer/{view}/accounts/export (format=XLS)") == 1
         assert hits[("POST", f"/analytics/api/v1/customer/{view}/tenants/export")] == 1
         assert hits[("POST", f"/analytics/api/v1/customer/{view}/accounts/export")] == 1
     # by_cloud / azure not in the configured export views: no calls fired.

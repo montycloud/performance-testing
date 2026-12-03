@@ -31,18 +31,31 @@ report:
   description: |
     MSP Ops API Performance Test
     Standalone flow: Signin -> Customer Overview -> Tenant List (view
-    switches) -> Account List (summary, provider filters) -> Tenant Detail.
+    switches) -> Account List (summary, provider filters) -> Tenant Detail
+    -> Export.
 
 msp_ops:
-  # Shared by every paginated list call (limit/offset=0), matches the HAR (10).
+  # Shared by every paginated list call (limit/offset=0) outside the Overview
+  # bootstrap, matches the stg1/dev1 HARs for Tenant List/Account List (10).
   pagination_limit: 10
-  # Sent as `status` on every Account List / Tenant Detail accounts call.
-  # The UI itself sends this lowercase value even though the stored account
-  # status is "Connected" (capitalized) — replicated here to match real traffic.
-  account_status: "connected"
+  # Account List status tabs cycled in Batches 3/4/5/6. First entry is paired
+  # with the bootstrap filter-options call (Batch 3/6); the rest are
+  # sequential tab switches (Batch 4). Confirmed via dev1 HAR capture.
+  # The UI sends these lowercase values even though the stored account status
+  # is "Connected" (capitalized) — replicated here to match real traffic.
+  account_statuses:
+    - "connected"
+    - "pending"
+    - "connection_errors"
+    - "action_required"
+  # Pause (seconds) between status tab switches (Batch 4/6).
+  status_think_time_min: 1
+  status_think_time_max: 2
 
   # Batch 2 (Tenant List view switch): one call per view, in this order.
-  # "aggregated" is not listed — it's already fetched in Batch 1.
+  # "aggregated" is not listed — it's already fetched in Batch 1. aws/azure
+  # views also fire a paired tenants/filter-options?cloud_provider=<view>
+  # call first (confirmed 3/3 dev1 HAR captures); by_cloud does not.
   views:
     - "by_cloud"
     - "aws"
@@ -51,7 +64,9 @@ msp_ops:
   view_think_time_min: 1
   view_think_time_max: 3
 
-  # Batch 5 (Account List provider filter switch): one call per provider, in order.
+  # Batch 6 (Account List provider filter switch): one group per provider, in
+  # order. Each group pairs accounts/filter-options?cloud_provider=X with the
+  # first configured status, then cycles the remaining statuses.
   providers:
     - "aws"
     - "azure"
@@ -59,33 +74,74 @@ msp_ops:
   provider_think_time_min: 1
   provider_think_time_max: 3
 
-  # Batch 6 (Tenant Detail): which tenant to drill into, picked from Batch 1's
+  # Batch 1 (Customer Overview bootstrap) widgets — confirmed via dev1 HAR
+  # captures (dev-mspops2.har, dev-mspops3.har), newer than the original
+  # stg1 captures this scenario was first built from.
+  # limit/sort used for the default-page-load accounts + aggregated/tenants fetch.
+  overview_limit: 100
+  overview_sort_by: "current_month_spend"
+  overview_sort_order: "desc"
+  # "Recently onboarded" widgets (limit=4, filtered to this month) — one call
+  # per status below. Confirmed to exclude "pending".
+  onboarded_statuses:
+    - "connected"
+    - "connection_errors"
+    - "action_required"
+  # Account-type breakdown widgets (limit=1, one call per type below). Only
+  # ever observed for this one cloud provider in both dev1 captures — unclear
+  # if other providers fire one too (e.g. when they have accounts).
+  account_type_provider: "aws"
+  account_type_breakdown:
+    - "MANAGEMENT"
+    - "MEMBER"
+    - "STANDALONE"
+
+  # Batch 1b: the Overview page auto-fetches every remaining page of
+  # accounts/aggregated-tenants in the background once total_count is known
+  # (confirmed 2/2 dev1 captures, limit=100 chunks). Disabled by default: this
+  # multiplies request volume with org size (a dev1 org with 1200+ accounts
+  # fires 12+ extra parallel GETs per iteration) — enable deliberately once
+  # you've seen the baseline load without it.
+  overview_full_scan:
+    enabled: false
+
+  # Batch 7 (Tenant Detail): which tenant to drill into, picked from Batch 1's
   # aggregated/tenants response — "random" (any tenant), "root" (the MSP
   # tenant itself, parent_tenant_id == ""), or "child" (a managed tenant).
   tenant_selection: "random"
   # Pause (seconds) between the tenant overview call and the optional accounts call.
   tenant_detail_think_time_min: 1
   tenant_detail_think_time_max: 2
-  # Probability Batch 6 also opens the tenant's Accounts tab
-  # (tenants/{id}/accounts). Only one of two HAR captures showed this call,
+  # Probability Batch 7 also opens the tenant's Accounts tab
+  # (tenants/{id}/accounts). Only some HAR captures showed this call,
   # so it's modeled as optional rather than guaranteed every iteration.
   accounts_tab_visit_pct: 0.5
 
-  # Batch 7 (Export): POST .../customer/{view}/tenants/export and
-  # .../customer/{view}/accounts/export, async-triggering an XLSX export.
-  # This call is made internally and never appears in a browser HAR capture,
-  # so the request body below ({"Format": <format>}) is a best guess — verify
-  # against a real capture or API spec and adjust before relying on results.
-  # Disabled by default to avoid unverified-schema failures in normal runs.
+  # Batch 8 (Export, last step of the journey): POST .../customer/{view}/tenants/export
+  # and .../customer/{view}/accounts/export, async-triggering an export.
+  # Body {"export_format": <format>, "filters": [...]} and the Authorization:
+  # Bearer <token> scheme were confirmed via a direct curl test against
+  # .../customer/aggregated/tenants/export (2026-12-03). The accounts/export
+  # endpoint and the by_cloud/aws/azure views are assumed symmetric by
+  # inference, not independently confirmed. Enabled by default so every run
+  # exercises it as the final batch; each iteration triggers a REAL async
+  # export job in the target org (one per configured view/format) — set
+  # enabled: false to opt out.
   export:
-    enabled: false
+    enabled: true
     views:
       - "aggregated"
       - "by_cloud"
       - "aws"
       - "azure"
     formats:
-      - "XLSX"
+      - "XLS"
+    # Optional filters applied to every export call's body, same shape as a
+    # single `filters` query-param entry elsewhere, e.g.:
+    #   - { field: "tenant_name", op: "contains", value: ["tech"] }
+    #   - { field: "current_month_spend", op: "between", value: [1000, 5000] }
+    # Empty by default (export everything, no filtering).
+    filters: []
     # Pause (seconds) between each view/format export trigger.
     think_time_min: 1
     think_time_max: 2

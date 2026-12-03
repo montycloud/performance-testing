@@ -9,7 +9,7 @@ MontyCloud API. Calls inside a batch fire in parallel; batches run in order.
 | Cost Dashboard | `scenarios/api/cost_dashboard/locustfile.py` | `mcperf/api/cost_dashboard.py` | 4 batches, Total Spend and Spend Trend once per date-range preset; optional v1-vs-v2 Redshift Data API A/B comparison |
 | Inventory | `scenarios/api/inventory/locustfile.py` | `mcperf/api/inventory.py` | `/org/inventory-summary` by account, region and resource type |
 | Day2SDK | `scenarios/api/day2sdk/locustfile.py` | `mcperf/api/day2sdk.py` | Day2SDK public API GETs, grouped by API tag, key-pair auth |
-| MSP Ops | `scenarios/api/msp_ops/locustfile.py` | `mcperf/api/msp_ops.py` | 6 batches: Customer Overview, Tenant List (view switches), Account List (summary, provider filters), Tenant Detail |
+| MSP Ops | `scenarios/api/msp_ops/locustfile.py` | `mcperf/api/msp_ops.py` | 8 batches: Customer Overview (widgets, opt-in full scan), Tenant List (view switches), Account List (4 status tabs, summary, provider filters), Tenant Detail, Export (last batch, enabled by default) |
 
 Each scenario folder holds a one-call `locustfile.py` and its `config.yaml`.
 
@@ -151,34 +151,61 @@ are present; default `false` has zero impact on existing v1-only runs/reports.
 ## MSP Ops details
 
 Replays the MSP Ops dashboard waterfall (customer/tenant/account analytics
-endpoints), derived from two independent HAR captures:
+endpoints), derived from 2 stg1 + 3 dev1 HAR captures (the dev1 captures,
+2026-12-02/03, show the product has grown richer Overview widgets since the
+original stg1 captures — batches below reflect the current product):
 
-1. **Customer Overview bootstrap** — `customer/overview` + `customer/tenants/filter-options`
-   + `customer/aggregated/tenants`, fired in parallel.
+1. **Customer Overview bootstrap** (parallel) — `customer/overview`,
+   `customer/accounts/summary`, a sorted/paginated `customer/accounts` fetch
+   (`overview_limit`/`overview_sort_by`/`overview_sort_order`), 3 "recently
+   onboarded" widgets (`msp_ops.onboarded_statuses`, filtered to this month),
+   a sorted/paginated `customer/aggregated/tenants` fetch,
+   `customer/tenants/filter-options`, `customer/accounts/filter-options`, and
+   3 account-type breakdown widgets (`msp_ops.account_type_breakdown`,
+   `msp_ops.account_type_provider`).
+1. **(opt-in) Full dataset sweep** — `msp_ops.overview_full_scan.enabled`
+   (default `false`) replicates the Overview page auto-paginating the entire
+   accounts/tenants dataset in the background once `total_count` is known.
+   Disabled by default since it multiplies request volume with org size.
 2. **Tenant List view switch** — one call per `msp_ops.views` (default `by_cloud`,
-   `aws`, `azure`), sequential with think time between (tab switching).
+   `aws`, `azure`), sequential with think time between (tab switching). `aws`/`azure`
+   views also fire a paired `tenants/filter-options?cloud_provider=<view>` call first.
 3. **Account List bootstrap** — `customer/accounts/filter-options` +
-   `customer/accounts?status=<msp_ops.account_status>`, in parallel.
-4. **Account List summary** — `customer/accounts/summary`.
-5. **Account List provider filter switch** — one call per `msp_ops.providers`
-   (default `aws`, `azure`), sequential with think time between.
-6. **Tenant Detail** — a `tenant_id` is picked from Batch 1's `aggregated/tenants`
+   `customer/accounts?status=<first msp_ops.account_statuses entry>`, in parallel.
+4. **Account List status tabs** — one call per remaining `msp_ops.account_statuses`
+   (default `pending`, `connection_errors`, `action_required`), sequential with think time.
+5. **Account List summary** — one call per `msp_ops.account_statuses` (parallel).
+6. **Account List provider filter switch** — one group per `msp_ops.providers`
+   (default `aws`, `azure`), sequential: `accounts/filter-options?cloud_provider=X`
+   paired with the first status, then the remaining statuses one at a time.
+7. **Tenant Detail** — a `tenant_id` is picked from Batch 1's `aggregated/tenants`
    response rows (`msp_ops.tenant_selection: random|root|child`), then
    `tenants/{id}/overview`, then — with probability `msp_ops.accounts_tab_visit_pct`
-   (only one of the two HAR captures showed this call) — `tenants/{id}/accounts`.
-7. **Export** (opt-in via `msp_ops.export.enabled`, default `false`) — `POST
+   (only some HAR captures showed this call) — `tenants/{id}/accounts`.
+8. **Export** (last batch, enabled by default via `msp_ops.export.enabled`) — `POST
    customer/{view}/tenants/export` + `POST customer/{view}/accounts/export` per
    configured `msp_ops.export.views` (default `aggregated`, `by_cloud`, `aws`,
-   `azure`) and `msp_ops.export.formats` (default `XLSX`), async-triggering an
-   export. This call is made internally and never appears in a browser HAR
-   capture, so the request body (`{"Format": <format>}`) is a best guess —
-   verify against a real capture or API spec before trusting results, then
-   flip `export.enabled: true`.
+   `azure`), `msp_ops.export.formats` (default `XLS`), and optional
+   `msp_ops.export.filters` (empty by default), async-triggering an export.
+   Body `{"export_format": <format>, "filters": [...]}` and the
+   `Authorization: Bearer <token>` header scheme (unlike every other call in
+   this framework, which sends the raw token) were confirmed via a direct
+   curl test against `.../customer/aggregated/tenants/export` (2026-12-03).
+   `accounts/export` and the `by_cloud`/`aws`/`azure` views are assumed
+   symmetric by inference, not independently confirmed. Each iteration
+   triggers a **real** async export job in the target org (one per configured
+   view/format) — set `export.enabled: false` to opt out.
 
-`msp_ops.account_status: "connected"` (lowercase) matches what the browser
-actually sends; the accounts list filter only matches rows whose stored status
-is exactly `"Connected"` (capitalized), so this is intentionally replicating
-real traffic, not a typo.
+`msp_ops.account_statuses` values (lowercase) match what the browser actually
+sends; the accounts list filter only matches rows whose stored status is
+exactly `"Connected"` (capitalized), so this is intentionally replicating real
+traffic, not a typo.
+
+**Unverified/open items**, flagged in code comments too: the account-type
+breakdown widget (Batch 1) has only ever been observed for `cloud_provider=aws`;
+a permissions-breakdown widget seen in the dev1 captures (`filters=[{"field":
+"permissions",...}]`, value `"Basic"` or `"Advanced"`, never both together in
+one capture) is not implemented — unclear if both values fire as a pair.
 
 ## Adding a scenario
 
