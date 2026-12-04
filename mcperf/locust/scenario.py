@@ -8,7 +8,10 @@ register_scenario() is the only call a locustfile needs. It:
      user class(es) — pass a list of classes when a locustfile defines several
      independently-weighted User classes sharing one config (e.g. one class
      per endpoint, each with its own `weight`/`wait_time`);
-  3. in single_journey mode, quits once every user has finished;
+  3. quits as soon as every spawned user has stopped — whether because
+     single_journey mode finished normally, or because every user exhausted
+     its sign-in retries (a bad --env/host fails fast instead of idling
+     silently until --run-time elapses);
   4. after the run, writes the custom HTML report next to the --csv output.
 """
 
@@ -87,17 +90,25 @@ def register_scenario(
             cls.configure(cfg)
         logger.info("Loaded scenario config %s → %s", path, cfg.api.base_url)
 
-    install_single_journey_watchdog(lambda: primary.cfg is not None and primary.cfg.load.is_single_journey)
+    install_all_users_stopped_watchdog()
     install_report_on_stop(lambda: primary.cfg, primary.report_extras)
 
 
-def install_single_journey_watchdog(is_single_journey: Callable[[], bool]) -> None:
-    """Stop the run once every spawned user has raised StopUser."""
+def install_all_users_stopped_watchdog() -> None:
+    """Stop the run as soon as every spawned user has raised StopUser, instead of
+    idling until --run-time elapses. This covers two cases:
+
+      - single_journey mode: every user completed its iteration count normally.
+      - any mode: every user exhausted its sign-in retries and was removed from
+        the pool (e.g. a bad --env, unreachable host, or wrong credentials).
+        Without this, such a run keeps printing unchanging stats until
+        --run-time runs out — which looks exactly like a hang even though
+        nothing is actually stuck.
+    """
 
     @events.test_start.add_listener
     def _on_test_start(environment, **_kwargs) -> None:
-        if not is_single_journey():
-            return
+        MontyCloudUser.auth_failures = 0  # fresh count each run (web UI can restart a test)
         runner = environment.runner
         if runner is None or isinstance(runner, WorkerRunner):
             return  # workers follow the master; nothing to watch locally
@@ -108,12 +119,24 @@ def install_single_journey_watchdog(is_single_journey: Callable[[], bool]) -> No
                 if runner.state in _FINISHED_STATES:
                     return
                 gevent.sleep(1)
-            # Phase 2: wait for the last user to finish its journey.
+            # Phase 2: wait for the last user to finish or get StopUser'd.
             while runner.user_count > 0:
                 if runner.state in _FINISHED_STATES:
                     return
                 gevent.sleep(1)
-            logger.info("single_journey: all users have finished — stopping the test.")
+            if runner.state in _FINISHED_STATES:
+                return  # already stopping for an unrelated reason (e.g. --run-time)
+
+            if MontyCloudUser.auth_failures > 0:
+                logger.error(
+                    "All spawned users stopped after %d sign-in failure(s) — "
+                    "aborting now instead of waiting for --run-time. Check the "
+                    "[Auth] errors above (wrong --env, unreachable host, or bad "
+                    "credentials?).",
+                    MontyCloudUser.auth_failures,
+                )
+            else:
+                logger.info("All users have finished — stopping the test.")
             opts = getattr(environment, "parsed_options", None)
             if opts and getattr(opts, "headless", False):
                 runner.quit()  # headless: exit the process

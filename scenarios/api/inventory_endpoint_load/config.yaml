@@ -85,14 +85,14 @@ endpoint_load:
   # telemetry, not just Locust's own req/s, before scaling --users up —
   # re-calibrate weight/target_ops_per_user from what you observe.
   resources:
-    weight: 30
-    target_ops_per_user: 1.0
+    weight: 20
+    target_ops_per_user: 1.1
   resources_paginated:
-    weight: 24
-    target_ops_per_user: 0.9
+    weight: 10
+    target_ops_per_user: 0.8
   inventory_summary:
-    weight: 46
-    target_ops_per_user: 0.11
+    weight: 40
+    target_ops_per_user: 0.18
   governance:
-    weight: 3
+    weight: 10
     target_ops_per_user: 0.14

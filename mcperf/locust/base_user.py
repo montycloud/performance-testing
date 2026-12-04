@@ -48,6 +48,11 @@ class MontyCloudUser(HttpUser):
     # Max concurrent connections per user; must cover the widest batch.
     pool_maxsize: ClassVar[int] = 20
     think_before_flow: ClassVar[bool] = True
+    # Shared across every registered User class (see mcperf.locust.scenario's
+    # all-users-stopped watchdog): counts users permanently removed after
+    # exhausting sign-in retries, so a bad --env/host fails the whole run
+    # fast instead of idling silently until --run-time elapses.
+    auth_failures: ClassVar[int] = 0
 
     # ------------------------------------------------------------------
     # Class-level wiring
@@ -94,6 +99,7 @@ class MontyCloudUser(HttpUser):
             self.authenticated = self.authenticate()
             if not self.authenticated:
                 self.log.error("[%s] Authentication failed; removing user from pool.", self.label)
+                MontyCloudUser.auth_failures += 1
                 raise StopUser()
 
         load = self.cfg.load
