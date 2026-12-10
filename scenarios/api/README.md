@@ -167,9 +167,12 @@ original stg1 captures — batches below reflect the current product):
    (default `false`) replicates the Overview page auto-paginating the entire
    accounts/tenants dataset in the background once `total_count` is known.
    Disabled by default since it multiplies request volume with org size.
-2. **Tenant List view switch** — one call per `msp_ops.views` (default `by_cloud`,
-   `aws`, `azure`), sequential with think time between (tab switching). `aws`/`azure`
-   views also fire a paired `tenants/filter-options?cloud_provider=<view>` call first.
+2. **Tenant List landing + view switch** — landing on the page re-fetches
+   `customer/aggregated/tenants` at `limit=pagination_limit` (confirmed via a
+   later HAR capture — NOT reused from Batch 1's sorted/`overview_limit` fetch),
+   then one call per `msp_ops.views` (default `by_cloud`, `aws`, `azure`),
+   sequential with think time between (tab switching). `aws`/`azure` views
+   also fire a paired `tenants/filter-options?cloud_provider=<view>` call first.
 3. **Account List bootstrap** — `customer/accounts/filter-options` +
    `customer/accounts?status=<first msp_ops.account_statuses entry>`, in parallel.
 4. **Account List status tabs** — one call per remaining `msp_ops.account_statuses`

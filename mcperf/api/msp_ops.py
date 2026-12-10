@@ -16,11 +16,13 @@ the original stg1 captures; batches below reflect the current product):
            in the background once total_count is known. Seen in 2/2 recent dev1
            captures but multiplies request volume with org size, so it stays
            behind msp_ops.overview_full_scan.enabled until explicitly wanted.
-  Batch 2  Tenant List — view switch: one call per configured view
-           (by_cloud, aws, azure), sequential with think time (user clicking
-           tabs). aws/azure views also fire a paired
-           tenants/filter-options?cloud_provider=<view> call first (confirmed
-           3/3 dev1 captures); by_cloud does not.
+  Batch 2  Tenant List landing (default "aggregated" tab, plain limit=
+           pagination_limit fetch, confirmed via dev-mspops6.har — NOT reused
+           from Batch 1's sorted/limit=overview_limit fetch), then view switch:
+           one call per configured view (by_cloud, aws, azure), sequential
+           with think time (user clicking tabs). aws/azure views also fire a
+           paired tenants/filter-options?cloud_provider=<view> call first
+           (confirmed 3/3 dev1 captures); by_cloud does not.
   Batch 3  Account List bootstrap — accounts/filter-options + accounts for the
            first configured status (paired, as seen in the HARs).
   Batch 4  Account List — status tabs: one call per remaining configured
@@ -290,7 +292,20 @@ class MspOpsUser(MontyCloudUser):
                 self.run_batch(sweep_calls)
                 self.batch_think()
 
-        # Batch 2 — Tenant List, one view switch per configured view (sequential).
+        # Batch 2 — Tenant List landing (default "aggregated" tab), then one view
+        # switch per configured view (sequential). The landing call is a plain
+        # limit=pagination_limit fetch (no sort) — confirmed via dev-mspops6.har
+        # that the browser does NOT reuse Batch 1's sorted/limit=overview_limit
+        # fetch on page revisit, it re-fetches at the list page's own page size.
+        self.run_batch([
+            self.call(
+                "/analytics/api/v1/customer/aggregated/tenants",
+                f"{P} customer/aggregated/tenants (view=aggregated)",
+                {"limit": cfg.pagination_limit, "offset": 0},
+            ),
+        ])
+        self.think(cfg.view_think_time_min, cfg.view_think_time_max)
+
         # aws/azure views also fire a paired filter-options?cloud_provider=X call first.
         for view in cfg.views:
             calls = []

@@ -3,7 +3,7 @@
 
 api:
   # Or `env: stg1` (see mcperf/core/environments.py); --env on the command line wins.
-  base_url: "https://stg1-api.montycloud.com"
+  base_url: "https://dev-api.montycloud.com"
   # Sent as MC_DEBUG_MODE in every signin payload (bypasses CAPTCHA checks).
   mc_debug_mode: true
   timeout_seconds: 40
@@ -16,7 +16,7 @@ load:
   # single_journey: each user runs `iterations` journeys, then the test stops.
   # timed: users loop until --run-time.
   run_mode: "single_journey"
-  iterations: 5
+  iterations: 1
   # Pause (seconds) between sign-in and the MSP Ops flow.
   think_time_min: 2
   think_time_max: 5
@@ -30,9 +30,12 @@ report:
   report_name: "msp_ops"
   description: |
     MSP Ops API Performance Test
-    Standalone flow: Signin -> Customer Overview -> Tenant List (view
-    switches) -> Account List (summary, provider filters) -> Tenant Detail
-    -> Export.
+    Standalone flow: Signin -> Customer Overview (bootstrap + opt-in full
+    dataset sweep) -> Tenant List (landing + view switches) -> Account List
+    (status tabs, summary, provider filters) -> Tenant Detail -> Export.
+    Run: Users: 1, spawn-rate: 1, single_journey (1 iteration/user),
+    Env: Dev, Users: Perf Test MSP OPS 3, Perftestmspops3@montycloud.com
+    Overall: 281 tenants, 1,296 accounts (765 AWS / 531 Azure).
 
 msp_ops:
   # Shared by every paginated list call (limit/offset=0) outside the Overview
@@ -52,10 +55,13 @@ msp_ops:
   status_think_time_min: 1
   status_think_time_max: 2
 
-  # Batch 2 (Tenant List view switch): one call per view, in this order.
-  # "aggregated" is not listed — it's already fetched in Batch 1. aws/azure
-  # views also fire a paired tenants/filter-options?cloud_provider=<view>
-  # call first (confirmed 3/3 dev1 HAR captures); by_cloud does not.
+  # Batch 2 (Tenant List): landing on the page re-fetches
+  # customer/aggregated/tenants at limit=pagination_limit (confirmed via
+  # dev-mspops6.har — NOT reused from Batch 1's sorted/limit=overview_limit
+  # fetch), then one call per view below, in this order. "aggregated" is not
+  # listed here — the landing call above covers it. aws/azure views also fire
+  # a paired tenants/filter-options?cloud_provider=<view> call first
+  # (confirmed 3/3 dev1 HAR captures); by_cloud does not.
   views:
     - "by_cloud"
     - "aws"

@@ -126,8 +126,10 @@ def test_msp_ops(tmp_path):
         assert count(rows, f"[MSPOps] customer/accounts (type={account_type}, cloud_provider=aws)") == 2
     # Batch 1b (full scan) disabled by default: no extra "(page)" rows.
     assert not any("(page)" in name for name in rows)
-    # Batch 2 — one call per configured view, once per iteration; aws/azure
-    # also pair a cloud_provider filter-options call.
+    # Batch 2 — landing call (plain limit=pagination_limit fetch) + one call
+    # per configured view, once per iteration; aws/azure also pair a
+    # cloud_provider filter-options call.
+    assert count(rows, "[MSPOps] customer/aggregated/tenants (view=aggregated)") == 2
     assert count(rows, "[MSPOps] customer/by_cloud/tenants") == 2
     assert count(rows, "[MSPOps] customer/aws/tenants") == 2
     assert count(rows, "[MSPOps] customer/azure/tenants") == 2
