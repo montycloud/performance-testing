@@ -1,4 +1,5 @@
-"""Sign-in and GET helpers for Locust's HttpSession (they rely on catch_response=True).
+"""Sign-in, GET and JSON-RPC POST helpers for Locust's HttpSession (they rely
+on catch_response=True).
 
 Request names are prefixed with a section tag such as "[Auth]" or "[Inventory]";
 mcperf.reporting groups report rows by that prefix.
@@ -6,6 +7,7 @@ mcperf.reporting groups report rows by that prefix.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -170,3 +172,99 @@ def raw_header_get(
                     )
                 body = {}
     return body
+
+
+def raw_header_post_jsonrpc(
+    client,
+    headers: dict[str, str],
+    path: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+    name: str,
+    timeout: int,
+    request_id: int = 1,
+    log: logging.Logger | None = None,
+) -> dict[str, Any]:
+    """POST a JSON-RPC 2.0 `tools/call` body (the MCP protocol) with
+    caller-supplied headers (e.g. x-api-key/authorization, no session token).
+
+    The server answers either a plain JSON body or a single-shot SSE body
+    (`event: message` / `data: {...}`); both are parsed the same way (see
+    `_parse_jsonrpc_envelope`). A top-level JSON-RPC `error`, or
+    `result.isError: true`, counts as a Locust failure.
+
+    Returns the parsed `result.structuredContent` dict, or {} on any failure.
+    On failure, logs the URL, tool/arguments, redacted headers and a response
+    snippet at WARNING, same style as raw_header_get.
+    """
+    log = log or _default_logger
+    payload = {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "tools/call",
+        "params": {"name": tool_name, "arguments": arguments},
+    }
+    post_headers = {**headers, "Accept": "application/json, text/event-stream"}
+
+    body: dict[str, Any] = {}
+    with client.post(
+        path, json=payload, headers=post_headers, name=name, catch_response=True, timeout=timeout,
+    ) as resp:
+        if resp.status_code >= 400:
+            resp.failure(f"HTTP {resp.status_code}")
+            log.warning(
+                "FAIL  %-60s  →  HTTP %d\n"
+                "    URL:      %s\n"
+                "    Tool:     %s %s\n"
+                "    Headers:  %s\n"
+                "    Response: %s",
+                name, resp.status_code, resp.url, tool_name, arguments,
+                redact_headers(post_headers), resp.text[:1000],
+            )
+            return body
+
+        try:
+            envelope = _parse_jsonrpc_envelope(resp.text, resp.headers.get("Content-Type", ""))
+        except Exception as exc:
+            resp.failure(f"Could not parse response: {exc}")
+            log.warning(
+                "FAIL  %-60s  →  Unparseable response (HTTP %d) — %s\n"
+                "    URL:      %s\n"
+                "    Response: %s",
+                name, resp.status_code, exc, resp.url, resp.text[:1000],
+            )
+            return body
+
+        error = envelope.get("error")
+        result = envelope.get("result") or {}
+        if error is not None:
+            resp.failure(f"JSON-RPC error: {error}")
+            log.warning("FAIL  %-60s  →  JSON-RPC error: %s", name, error)
+            return body
+        if result.get("isError"):
+            resp.failure("JSON-RPC result.isError is true")
+            log.warning("FAIL  %-60s  →  result.isError=true: %s", name, result)
+            return body
+
+        resp.success()
+        body = result.get("structuredContent") or {}
+    return body
+
+
+def _parse_jsonrpc_envelope(text: str, content_type: str) -> dict[str, Any]:
+    """Parse a JSON-RPC envelope from either a plain JSON body or a
+    single-shot SSE body (`event: message` / `data: {...}` lines), returning
+    the decoded `data:` payload. Not a streaming/long-lived SSE reader --
+    MCP's tools/call answers with exactly one event per request.
+    """
+    is_sse = "text/event-stream" in content_type or text.lstrip().startswith(("event:", "data:"))
+    if not is_sse:
+        return json.loads(text)
+
+    data_line: str | None = None
+    for line in text.splitlines():
+        if line.startswith("data:"):
+            data_line = line[len("data:"):].strip()
+    if data_line is None:
+        raise ValueError("SSE body has no 'data:' line")
+    return json.loads(data_line)

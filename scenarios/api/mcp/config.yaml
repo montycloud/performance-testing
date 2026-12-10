@@ -1,0 +1,67 @@
+# MCP tools/call load test (Day2SDK via MCP) — scenarios/api/mcp/locustfile.py
+# Relative paths resolve against this file's directory.
+#
+# Credentials are NOT read from users.csv: each simulated user gets a static
+# x_api_key/Authorization pair from MCP_X_API_KEY_<N> / MCP_AUTHORIZATION_<N>
+# (in .env next to this file; see .env.example), assigned round-robin.
+#
+# This scenario targets a steady or ramped aggregate request rate instead of
+# a fixed --users count: see `mcp.rps_stages` below. The custom LoadTestShape
+# (McpShape) sets the simulated user count to the active stage's rps, and
+# each user is paced with constant_pacing(1.0) between individual MCP calls
+# (see mcperf/api/mcp.py) -- so throughput approximates rps calls/sec, not an
+# exact token-bucket. It degrades if backend latency exceeds ~1s per call.
+
+api:
+  # dev1 or stg1 (see mcperf/core/environments.py). --env dev|stg on the command line wins.
+  env: "stg1"
+  timeout_seconds: 40
+
+load:
+  # McpShape drives the actual user count/spawn schedule and stop condition
+  # (see mcp.rps_stages below), not run_mode/iterations -- kept at "timed" so
+  # MontyCloudUser's base journey() task loops indefinitely per user.
+  run_mode: "timed"
+
+report:
+  report_name: "mcp_tools_call"
+  description: |
+    MCP tools/call performance test (Day2SDK via MCP protocol)
+    Per-user journey, one MCP call per task invocation, cycling:
+      1. list_tenants                -> pick a random tenant id
+      2. list_assessments(tenant_id) -> pick a random assessment id
+      3. list_findings(tenant_id, assessment_id)
+      then repeat from 1. with a freshly-picked random tenant.
+    Target rate: mcp.rps_stages (steady or ramped aggregate calls/sec across
+    all 3 tools), via a custom LoadTestShape instead of --users/--spawn-rate.
+    Auth: static x_api_key/Authorization pairs from .env (MCP_X_API_KEY_N /
+    MCP_AUTHORIZATION_N). users.csv is NOT used for this test.
+
+mcp:
+  # Page size argument sent with each tool call.
+  tenants_page_size: 10
+  assessments_page_size: 10
+  findings_page_size: 10
+
+  # How fast McpShape spawns/stops users when moving to a new stage's target
+  # user count (users/sec). Kept high relative to typical rps targets so a
+  # ramp's stage transitions are quick relative to each stage's duration.
+  ramp_spawn_rate: 10
+
+  # Steady example (holds 20 calls/sec until --run-time or Ctrl-C):
+  # rps_stages:
+  #   - rps: 20
+  #     duration_seconds: null
+
+  # Ramp example — uncomment instead of the steady stage above. Only the
+  # LAST stage may omit duration_seconds (an earlier indefinite stage would
+  # make every later stage unreachable). The test stops itself once the last
+  # stage's duration elapses.
+  rps_stages:
+    - rps: 20
+      duration_seconds: 60
+    - rps: 30
+      duration_seconds: 60
+    - rps: 40
+      duration_seconds: 300
+    

@@ -5,7 +5,7 @@ dropped or duplicated call in a refactor fails here.
 """
 
 import pytest
-from mock_api import DAY2_SECRET, mock_api, run_scenario
+from mock_api import DAY2_SECRET, MCP_KEY, MCP_SECRET, mock_api, run_scenario
 
 pytestmark = pytest.mark.e2e
 
@@ -85,6 +85,33 @@ def test_day2sdk_all_tags(tmp_path):
     assert count(rows, "[Day2SDK] /organizations") == 1
     # auth 2 + tenants 1 + categories 1 + per tenant (1 + 9 + 1 + 3 + 4 + 3 + 2 + 5) + orgs 1
     assert count(rows, "Aggregated") == 2 + 1 + 1 + 2 * 28 + 1
+
+
+def test_mcp_chained_tool_calls(tmp_path):
+    # Short-lived steady stage (not the shipped config's 20 rps) so the custom
+    # LoadTestShape stops the run itself in a few seconds instead of waiting
+    # for run_scenario's 60s --run-time.
+    mcp_users = 2
+    overrides = {"mcp": {"rps_stages": [{"rps": mcp_users, "duration_seconds": 3}]}}
+    env = {"MCP_X_API_KEY_1": MCP_KEY, "MCP_AUTHORIZATION_1": MCP_SECRET}
+    with mock_api() as (url, hits):
+        proc, rows = run_scenario("mcp", tmp_path, url, overrides, env=env)
+    assert_clean(proc, rows)
+    assert ("POST", "/auth/signin") not in hits  # key-pair auth, no sign-in
+    assert ("POST", "/mcp") in hits
+
+    tenants = count(rows, "[MCP] list_tenants")
+    assessments = count(rows, "[MCP] list_assessments")
+    findings = count(rows, "[MCP] list_findings")
+    # One MCP call per task invocation, cycling list_tenants -> list_assessments
+    # -> list_findings per user; each user's own step sequence never gets more
+    # than one call ahead of the next step, so the gap across all mcp_users
+    # users combined is bounded by mcp_users. A failure here (rather than just
+    # an uneven count) would mean the mock rejected a chained id as unknown —
+    # i.e. the tenant_id/assessment_id threading between calls is broken.
+    assert tenants >= 1 and assessments >= 1 and findings >= 1
+    assert 0 <= tenants - assessments <= mcp_users
+    assert 0 <= assessments - findings <= mcp_users
 
 
 def test_journey_home_wafr_health(tmp_path):
