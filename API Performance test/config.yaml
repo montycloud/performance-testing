@@ -292,40 +292,143 @@ endpoint_load:
   # GET /org/resources, looped continuously (no filter cycle, no drilldowns —
   # just this one call, paced independently).
   #
-  # weight/target_ops_per_user below are calibrated from Little's Law using
-  # the measured avg response times in batch1_db_downsized's single_journey
-  # run (resources ~10.86s, paginated ~1.43s avg/type, summary ~11.55s avg
-  # unfiltered, governance+auth/user ~7.5s avg): users_needed = target_OPS x
-  # avg_RT. target_ops_per_user is set a little ABOVE the measured
-  # 1/avg_RT ceiling for each class so constant_throughput never artificially
-  # throttles below what the backend can actually sustain — real throughput
-  # will be response-time-bound, not wait-time-bound. Re-measure actual
-  # achieved OPS after a run and adjust `weight` up/down from there; response
-  # time typically gets WORSE at higher concurrency than what was measured
-  # at 10 users, so expect to calibrate upward, not just use these as-is.
+  # CORRECTION (supersedes all earlier weight/rate rebalances above this
+  # point in history): the Datadog "Request Count by Endpoint" panel's
+  # "ops" values are PER-MINUTE bucket counts, not literal requests/second
+  # — confirmed by cross-checking AVG/60 against SUM/900s on the 15-min
+  # PROD window (aws_account 984532411092, prd01-org, Nov 26 15:15-15:30).
+  # Treating peak "53 ops" as 53 req/s (as an earlier pass here did) wildly
+  # overstated the real load and wrongly implied needing ~353-700 concurrent
+  # simulated users (and a `--users 100` run) to replicate it — don't do
+  # that, it isn't necessary and needlessly loads the system beyond the
+  # real prod baseline.
+  #
+  # Real sustained PROD rate = SUM / 900s:
+  #   /resources                    350/900 = 0.389 req/s
+  #   /inventory-summary            186/900 = 0.207 req/s
+  #   /resource-governance-summary   92/900 = 0.102 req/s (background class proxy)
+  #   /resources_paginated           18/900 = 0.020 req/s
+  #   /resources/tags                  2/900 = 0.002 req/s — negligible,
+  #                                  no dedicated User class for it here.
+  # Ratio (paginated=1): resources≈19.4 : inventory_summary≈10.3 :
+  # background≈5.1 : resources_paginated≈1.
+  #
+  # At this ratio, user-COUNT (weight) alone can't reproduce it at a small
+  # --users 5 scale: resources_paginated's own response time is much
+  # shorter than resources'/inventory_summary's (own measured avg RTs from
+  # the endpoint_load_baseline_users_5_16Dec_run10 run: resources ~2.32s,
+  # inventory_summary ~3.23s avg across its 3 types, background ~4.84s avg
+  # of auth/user~1.09s + governance-summary~8.59s alternating,
+  # resources_paginated ~2.58s avg across its 7 types), so a single
+  # resources_paginated user naturally loops faster than 2 slower resources
+  # users regardless of weight — that's exactly what run10's Datadog panel
+  # showed. Fixing the RATIO requires tuning `target_ops_per_user` (a
+  # continuous pacing knob) directly, not just `weight` (whole users).
+  # `weight` below keeps the same 2:1:1:1 split as run10 (guarantees every
+  # class ≥1 simulated user at --users 5); `target_ops_per_user` below is
+  # solved for weight_i x target_ops_per_user_i proportional to the ratio
+  # above, bounded by each class's own 1/avg_RT ceiling (background's
+  # ceiling, 1/4.84=0.207, is the tightest constraint here).
+  #
+  # UPDATE (run15, --users 20 -> REVERTED to --users 15): previous
+  # calibration (runs 10-14) targeted PROD's SUM/900s *average* ratio
+  # (19.4:10.3:5.1:1). The user then asked to approach PROD's PEAK values
+  # instead (53/38/18/6 req/min from the Nov 26 panel) — a DIFFERENT ratio
+  # (8.83:6.33:3:1), since real PROD traffic bursts unevenly across
+  # endpoints. Our constant_throughput pacing is smooth (no bursts), so to
+  # get our steady output anywhere near PROD's peak, weight must target
+  # peak_ops/60 directly, corrected for each class's own empirically
+  # observed efficiency (achieved/configured rate) from run14: resources
+  # 87%, inventory_summary 91%, background 96%, paginated 100%. Solving
+  # weight_i = (peak_target_i/60) / (target_ops_per_user_i x efficiency_i)
+  # gives a near-exact fit at ~15.5 total users (barely any padding
+  # needed) — --users 20 pushed local CPU to ~75%, so this was scaled back
+  # down to --users 15 instead: resources=4, inventory_summary=4,
+  # background=4, resources_paginated=3. target_ops_per_user is left
+  # UNCHANGED from run14 (only weight/concurrency changes) — expected to
+  # land close to 100% of each class's PROD peak value, needs validating
+  # against an actual run, not just this projection.
+  #
+  # UPDATE (run16, --users 15 -> REVERTED to --users 10): --users 15 also
+  # pushed local CPU to ~60% (above the <40% ceiling requested), so scaled
+  # back further to --users 10.
+  #
+  # CORRECTION + REVERT (run17, --users 10): the CPU being measured was
+  # never the local machine — it's RDS DB CPU utilization
+  # (aws.rds.cpuutilization, aws_account 706757001091, shared QA instance).
+  # Datadog confirms --users 5-7 (runs 9/10/12/13/14) kept DB CPU in the
+  # 17-38% range (within the <40% target), but --users 10-20 (runs
+  # 15/16/17) pushed it to 36-60%+. Reverted all the way back to run14's
+  # validated --users 7 weights — it's the largest concurrency confirmed
+  # to stay under the 40% DB CPU threshold while still getting a solid
+  # 86-94% match to the PROD traffic ratio. Do not scale weight/--users
+  # above this without re-validating against the DB CPU panel, not local
+  # CPU.
   resources:
-    weight: 325
-    target_ops_per_user: 0.15
+    weight: 2  # run24 (--users 10): matching run17's 10-user weight (yesterday's settled config for 10 users)
+    target_ops_per_user: 0.29  # unchanged
 
   # GET /org/resources_paginated, round-robin across the same 7 resource
   # types inventory_locustfile.py uses for Batch D (kept as its own constant
   # here — see _DRILLDOWN_RESOURCE_TYPES in inventory_endpoint_load_locustfile.py).
   resources_paginated:
-    weight: 34
-    target_ops_per_user: 0.9
+    weight: 2  # run24 (--users 10): matching run17's weight
+    target_ops_per_user: 0.03  # unchanged — wait-time-bound, has hit its configured target exactly every run
 
   # GET /org/inventory-summary, round-robin across `summary_types` above
   # (unfiltered only — no Batch B/C filter cycle).
   inventory_summary:
-    weight: 531
-    target_ops_per_user: 0.15
+    weight: 3  # run24 (--users 10): matching run17's weight
+    target_ops_per_user: 0.155  # unchanged
 
   # Light background pings on /auth/user + /org/resource-governance-summary
   # so they're not left completely idle, without materially affecting load.
-  # Target ~3 OPS total (intentionally light) — users_needed = 3 x ~7.5s avg.
+  #
+  # CORRECTION (from run12's Datadog panel, Dec 16 13:35-13:55): this class
+  # alternates 50/50 between /auth/user and /resource-governance-summary in
+  # one loop, so only HALF its output ever counts toward the governance
+  # target.
+  #
+  # UPDATE (run14, --users 7): raising target_ops_per_user above the naive
+  # ceiling (run13's fix) only got governance to ~75% of its real target —
+  # the true per-user combined ceiling is empirically ~0.164 req/s (not the
+  # naively-estimated 0.207), and you can't push past a real ceiling by
+  # raising the target further. Fix: add 1 more user (weight 1->2) and set
+  # target_ops_per_user BELOW the empirical ceiling (wait-time-bound,
+  # precise) instead of above it (RT-bound, unpredictable).
+  #
+  # UPDATE (run15, --users 20 -> REVERTED to --users 15): targeting PROD's
+  # PEAK ratio now (see the resources block above for the full rationale)
+  # — weight scaled to hit the governance peak target (18/60=0.3 req/s)
+  # using run14's empirical efficiency (96%), target_ops_per_user
+  # unchanged. Scaled back from 5 to 4 when --users dropped from 20 to 15
+  # (local CPU hit ~75% at 20 users).
+  #
+  # UPDATE (run16, --users 15 -> REVERTED to --users 10): --users 15 still
+  # pushed CPU to ~60%; scaled down further to --users 10.
+  #
+  # CORRECTION + REVERT (run17, --users 10): see the resources block above
+  # — the real constraint is RDS DB CPU, and --users 7 (run14) is the
+  # largest confirmed-safe concurrency. Reverted to run14's weight.
+  #
+  # UPDATE (run18, --users 8): DB CPU confirmed down to <7% — re-targeting
+  # PROD peak ratio (53:38:18:6) at --users 8, then --users 9 (run19) with
+  # a 10-min gap between, per the user's request.
+  #
+  # UPDATE (run19, --users 9): reduced to the floor to prioritize
+  # resources/inventory_summary approaching 53/38 — will undershoot its
+  # own 18-peak target as a result.
+  #
+  # UPDATE (run20, --users 7): reverted to run14's balanced weight —
+  # resource dataset grew 7.1M -> 50M, re-testing to see the impact of the
+  # larger dataset.
+  #
+  # UPDATE (run23, --users 5): back to run13's 5-user weight.
+  #
+  # UPDATE (run24, --users 10): matching run17's 10-user weight.
   background:
-    weight: 22
-    target_ops_per_user: 0.2
+    weight: 3  # was 1 (run23)
+    target_ops_per_user: 0.15  # unchanged
 
   report_name: "endpoint_load"
   description: |
