@@ -365,20 +365,20 @@ endpoint_load:
   # above this without re-validating against the DB CPU panel, not local
   # CPU.
   resources:
-    weight: 2  # run24 (--users 10): matching run17's 10-user weight (yesterday's settled config for 10 users)
+    weight: 2  # onboarding run (--users 10): matching run17/run24/run26/run28's 10-user weight
     target_ops_per_user: 0.29  # unchanged
 
   # GET /org/resources_paginated, round-robin across the same 7 resource
   # types inventory_locustfile.py uses for Batch D (kept as its own constant
   # here — see _DRILLDOWN_RESOURCE_TYPES in inventory_endpoint_load_locustfile.py).
   resources_paginated:
-    weight: 2  # run24 (--users 10): matching run17's weight
+    weight: 2  # onboarding run (--users 10): matching run17/run24/run26/run28's 10-user weight
     target_ops_per_user: 0.03  # unchanged — wait-time-bound, has hit its configured target exactly every run
 
   # GET /org/inventory-summary, round-robin across `summary_types` above
   # (unfiltered only — no Batch B/C filter cycle).
   inventory_summary:
-    weight: 3  # run24 (--users 10): matching run17's weight
+    weight: 3  # onboarding run (--users 10): matching run17/run24/run26/run28's 10-user weight
     target_ops_per_user: 0.155  # unchanged
 
   # Light background pings on /auth/user + /org/resource-governance-summary
@@ -426,8 +426,17 @@ endpoint_load:
   # UPDATE (run23, --users 5): back to run13's 5-user weight.
   #
   # UPDATE (run24, --users 10): matching run17's 10-user weight.
+  #
+  # UPDATE (run25, --users 5): matching run13/run23's 5-user weight again
+  # (baseline re-run, Phase 1 of per-user-breakdown feature rollout).
+  #
+  # UPDATE (run26, --users 10): matching run17/run24's 10-user weight.
+  #
+  # UPDATE (run27, --users 5): matching run13/run23/run25's 5-user weight.
+  #
+  # UPDATE (run28, --users 10): matching run17/run24/run26's 10-user weight.
   background:
-    weight: 3  # was 1 (run23)
+    weight: 3  # onboarding run (--users 10): matching run17/run24/run26/run28's 10-user weight
     target_ops_per_user: 0.15  # unchanged
 
   report_name: "endpoint_load"

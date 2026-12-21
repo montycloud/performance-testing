@@ -147,6 +147,75 @@ you sweep to (it governs how many CSV credential rows are loaded).
 
 ---
 
+## Inventory Endpoint-Targeted Load Test
+
+`inventory_endpoint_load_locustfile.py` is a **separate** Locust scenario
+from `inventory_locustfile.py` above. Instead of replaying one shared,
+realistic user journey, it independently paces four weighted `HttpUser`
+classes — each targeting a PROD-equivalent ops rate for a single endpoint —
+so you can dial in a specific traffic mix at low, DB-CPU-safe concurrency:
+
+| User class | Endpoint | Config key |
+|---|---|---|
+| `ResourcesLoadUser` | `GET /org/resources` | `endpoint_load.resources` |
+| `ResourcesPaginatedLoadUser` | `GET /org/resources_paginated` (round-robin across 7 resource types) | `endpoint_load.resources_paginated` |
+| `InventorySummaryLoadUser` | `GET /org/inventory-summary` (round-robin across `summary_types`) | `endpoint_load.inventory_summary` |
+| `BackgroundLightLoadUser` | Alternates `GET /auth/user` and `GET /org/resource-governance-summary` | `endpoint_load.background` |
+
+It reads its own `endpoint_load:` section in `config.yaml` (plus the shared
+root `api:` block) and shares sign-in/HTTP helpers with the other locustfiles
+via `common.py`.
+
+### Configuration — `config.yaml`'s `endpoint_load:` section
+
+Each of the 4 classes above has two tunable keys:
+
+- **`weight`** — a per-class integer. Locust splits whatever `--users N` you
+  pass across all classes in proportion to `weight` (e.g. weight `2:2:3:3`
+  with `--users 10` → 2/2/3/3 simulated users per class).
+- **`target_ops_per_user`** — a continuous per-user pacing rate (req/s),
+  applied via `constant_throughput()`. This has been empirically tuned per
+  class to approximate PROD's relative traffic mix and has been **held
+  constant since early calibration** — only `weight` needs to change when you
+  change `--users`.
+
+**Validated weight sets** (reuse these directly — don't re-derive them):
+
+| `--users` | `resources` | `resources_paginated` | `inventory_summary` | `background` |
+|---|---|---|---|---|
+| **5** | 2 | 1 | 1 | 1 |
+| **10** | 2 | 2 | 3 | 3 |
+
+If you need a different `--users` count, scale `weight` proportionally
+(keeping every class ≥ 1) rather than changing `target_ops_per_user` — see
+the inline comments above each class's `weight:` line in `config.yaml` for
+the full empirical rationale (response-time ceilings, PROD ratio sourcing,
+etc.) before tuning further.
+
+### Running the Endpoint Load test
+
+```bash
+# 5 users — set endpoint_load weights to 2:1:1:1 first (see table above)
+python3 -m locust -f inventory_endpoint_load_locustfile.py --headless \
+  --users 5 --spawn-rate 5 --run-time 15m --env qa \
+  --html reports/endpoint_load_users_5.html --csv reports/endpoint_load_users_5
+
+# 10 users — set endpoint_load weights to 2:2:3:3 first (see table above)
+python3 -m locust -f inventory_endpoint_load_locustfile.py --headless \
+  --users 10 --spawn-rate 10 --run-time 15m --env qa \
+  --html reports/endpoint_load_users_10.html --csv reports/endpoint_load_users_10
+```
+
+`--spawn-rate` is conventionally set equal to `--users` (ramp to full
+concurrency immediately, then hold steady for the run duration).
+
+> **DB CPU note**: 5-8 users has been confirmed to keep RDS DB CPU under
+> ~40% on the QA shared instance; 10 users sits near that boundary; going
+> above 10 without re-validating against the Datadog RDS CPU panel (not
+> local machine CPU) is not recommended.
+
+---
+
 ## User CSV Format
 
 The CSV must use the same column names as `Scripts/CreateChildUsers/users.csv`:
