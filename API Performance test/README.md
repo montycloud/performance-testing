@@ -216,6 +216,64 @@ concurrency immediately, then hold steady for the run duration).
 
 ---
 
+## Resource Drilldown Test (VPC → CFN → Tags)
+
+`resource_drilldown_locustfile.py` is another **separate** Locust scenario,
+derived directly from HAR analysis of a real user clicking through the
+Inventory page's resource-type drilldown tabs. Unlike the two tests above, it
+replicates one specific observed click-path exactly:
+
+```
+Sign in -> think time -> VPC group -> think time -> CFN group -> think time -> Tags group -> (loop or stop)
+```
+
+Each group's calls fire **in parallel** (same `common.run_batch()` mechanism
+`inventory_locustfile.py` uses for its batches); the three groups themselves
+run strictly **sequentially**, matching the captured traffic:
+
+| Group | Calls (parallel within the group) |
+|---|---|
+| **VPC** | `GET /org/resources_paginated` (`ResourceType=Vpc`) + `GET /org/resources` (`ResourceType=CustomerAccount`) |
+| **CFN** | `GET /org/resources_paginated` (`ResourceType=Cfn`) + `GET /org/resources` (`ResourceType=CustomerAccount`) |
+| **Tags** | 2× `POST /org/resourcetags` + 2× `POST /org/resourcetags_count` |
+
+`/org/resourcetags`/`/org/resourcetags_count` use POST only because their
+filters don't fit a URL query string — both dispatch to a read-only
+`getTagList` DB query server-side (no writes). The two near-identical
+payloads per tag endpoint are both fired intentionally, replicating the real
+duplicate-call pattern observed in the HAR rather than deduping it.
+
+It runs fully independently of `inventory_locustfile.py` and
+`inventory_endpoint_load_locustfile.py` — run it on its own to exercise only
+these endpoints, with no need to disable or touch either of the other tests.
+
+### Configuration — `config.yaml`'s `resource_drilldown:` section
+
+- **`run_mode`** — `"continuous"` (default: loops the VPC→CFN→Tags journey for
+  the whole `--run-time`, for sustained load/CPU testing) or
+  `"single_journey"` (each simulated user runs the journey `iterations` times
+  then stops, for one-shot smoke runs).
+- **`batch_think_time_min/max`** — think time (seconds) between the VPC, CFN
+  and Tags groups (default 1-3s, matching the ~1.7-2.3s gaps observed between
+  these groups in the captured HAR).
+- **`think_time_min/max`** — think time (seconds) between sign-in and the
+  journey starting (default 2-5s).
+
+### Running the Resource Drilldown test
+
+```bash
+python3 -m locust -f resource_drilldown_locustfile.py --headless \
+  --users 5 --spawn-rate 5 --run-time 15m --env qa \
+  --html reports/resource_drilldown_users_5.html --csv reports/resource_drilldown_users_5
+```
+
+> **Known backend behavior**: `/org/resourcetags` has been observed to return
+> HTTP 504 (Gateway Timeout) under load in QA — this is a genuine backend
+> characteristic this test surfaces, not a test bug (see the HAR-derived
+> investigation notes for details).
+
+---
+
 ## User CSV Format
 
 The CSV must use the same column names as `Scripts/CreateChildUsers/users.csv`:
@@ -581,6 +639,8 @@ API Performance test/
 ├── cost_dashboard_locustfile.py   Standalone Cost Dashboard scenario
 ├── cost_dashboard_config.yaml     Test configuration for cost_dashboard_locustfile.py
 ├── inventory_locustfile.py        Standalone Inventory Summary scenario (reads config.yaml's inventory: section)
+├── inventory_endpoint_load_locustfile.py   Standalone endpoint-targeted load scenario (reads config.yaml's endpoint_load: section)
+├── resource_drilldown_locustfile.py        Standalone VPC->CFN->Tags drilldown scenario (reads config.yaml's resource_drilldown: section)
 ├── run_users_sweep.py     Generic 1..N user-count ramp runner (works with any --locustfile)
 ├── report_generator.py    Custom HTML report builder (shared by every locustfile above)
 ├── chat_queries.txt       Chat prompts (one per line) used by the Chat flow

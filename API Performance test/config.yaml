@@ -446,6 +446,75 @@ endpoint_load:
     OPS targets (plus light background load on auth/governance-summary),
     instead of replicating one shared realistic user journey.
 
+# Resource drilldown journey (VPC -> CFN -> Tags) — run via the SEPARATE
+# resource_drilldown_locustfile.py (its own HttpUser, its own
+# on_test_start/on_test_stop hooks). Derived directly from HAR analysis of a
+# real user clicking through the Inventory page's resource-type drilldown
+# tabs. GET-only + read-style POST (resourcetags/resourcetags_count both call
+# a server-side "getTagList" list operation over a read-only DB session —
+# no writes). Each group's calls fire in PARALLEL (gevent greenlets, same
+# common.run_batch() mechanism as inventory_locustfile.py's batches); the
+# three groups themselves run strictly SEQUENTIALLY (VPC -> CFN -> Tags),
+# matching the real captured traffic exactly.
+resource_drilldown:
+  enabled: true
+
+  # Kept for parity with inventory:/day2sdk_api: above. Only "standalone" is
+  # implemented today.
+  mode: "standalone"
+
+  # CloudProvider sent on every call below — fixed at "AWS" per the captured
+  # HAR (no provider round-robin observed for this particular journey).
+  cloud_provider: "AWS"
+
+  # ResourceType used by the duplicate /org/resources call fired alongside
+  # each of the VPC/CFN resources_paginated calls — fixed at "CustomerAccount"
+  # per the captured HAR (same shape as inventory:'s Batch A /org/resources).
+  batch_a_org_resource_type: "CustomerAccount"
+
+  # Path to the users CSV file (relative to this config file, or absolute).
+  users_csv: "./users.csv"
+  # How many rows to load from users_csv (first N). Must be >= the --users
+  # value passed to Locust, otherwise credentials get recycled round-robin.
+  user_count: 4
+
+  # Default spawn rate/run time (informational; override via Locust CLI flags).
+  spawn_rate: 10
+  run_time: "5m"
+
+  # "continuous": the VPC -> CFN -> Tags journey loops for the whole
+  # --run-time, same as endpoint_load: above (recommended for sustained
+  # load/CPU testing). "single_journey": each simulated user runs the
+  # journey `iterations` times then stops, same as inventory:'s default
+  # (useful for one-shot smoke runs).
+  run_mode: "continuous"
+  # Journeys per user in single_journey mode (ignored in continuous mode).
+  iterations: 1
+
+  # Think time (seconds) between Signin and the journey starting.
+  think_time_min: 2
+  think_time_max: 5
+
+  # Think time (seconds) between the VPC, CFN and Tags groups, simulating the
+  # user pausing/clicking to the next tab. ~1.7-2.3s gaps were observed
+  # between these groups in the captured HAR.
+  batch_think_time_min: 1
+  batch_think_time_max: 3
+
+  # Name used in the custom report filename: custom_<report_name>_<timestamp>.html
+  report_name: "resource_drilldown"
+
+  # Human-readable description shown at the top of the HTML report.
+  description: |
+    Resource Drilldown API Performance Test
+    Standalone flow: Signin -> think time -> VPC group (resources_paginated
+    ResourceType=Vpc + resources CustomerAccount, parallel) -> think time ->
+    CFN group (resources_paginated ResourceType=Cfn + resources
+    CustomerAccount, parallel) -> think time -> Tags group (2x
+    resourcetags + 2x resourcetags_count, parallel) -> loop or stop per
+    run_mode.
+    User count: 4
+
 # Day2SDK Tenant API flow — run via the SEPARATE day2sdk_api/day2sdk_locustfile.py
 # (its own HttpUser, its own on_test_start/on_test_stop hooks). GET-only, Tenant
 # section first pass. Does NOT use users.csv/the `test:` users_csv+user_count

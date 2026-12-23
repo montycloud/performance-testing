@@ -374,6 +374,57 @@ def authenticated_get(
     return body
 
 
+def authenticated_post(
+    client,
+    token: Optional[str],
+    path: str,
+    name: str,
+    json_body: Optional[Dict[str, Any]],
+    timeout: int,
+    logger,
+) -> Dict[str, Any]:
+    """Issue an authenticated POST request with a JSON body.
+
+    Mirrors authenticated_get()'s shape (catch_response, success/failure
+    handling, name= for Locust stats grouping) but for endpoints that take
+    their filters as a JSON body instead of query params (e.g. /org/resourcetags,
+    /org/resourcetags_count) — these are read/list operations server-side
+    despite using POST, not writes.
+
+    Returns the parsed JSON body (or {} on error).
+    """
+    headers: Dict[str, str] = {}
+    if token:
+        headers["authorization"] = token
+
+    body: Dict[str, Any] = {}
+    with client.post(
+        path,
+        headers=headers,
+        json=json_body or {},
+        name=name,
+        catch_response=True,
+        timeout=timeout,
+    ) as resp:
+        if resp.status_code >= 400:
+            resp.failure(f"HTTP {resp.status_code}")
+            logger.warning(
+                "FAIL  %-60s  →  HTTP %d\n"
+                "    URL:      %s\n"
+                "    Body:     %s\n"
+                "    Response: %s",
+                name, resp.status_code, resp.url, json_body or {}, resp.text[:1000],
+            )
+        else:
+            try:
+                body = resp.json() or {}
+                resp.success()
+            except Exception:
+                resp.failure("Response is not valid JSON")
+                body = {}
+    return body
+
+
 def attach_failure_detail_logger(environment, csv_prefix: Optional[str], logger) -> None:
     """Register a `request` event listener that writes one row per FAILED
     request to `<csv_prefix>_failures_detail.csv`, alongside Locust's own
