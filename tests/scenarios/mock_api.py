@@ -67,7 +67,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _handle_mcp(self, payload: dict[str, Any]) -> None:
         """Day2SDK-via-MCP tools/call: list_tenants -> list_assessments(tenant_id)
-        -> list_findings(tenant_id, assessment_id). Validates ids threaded from
+        -> tenant_resources_summary(tenant_id) -> list_resources_by_type(tenant_id)
+        -> get_health_events_summary(tenant_id). Validates ids threaded from
         one call's response into the next call's arguments are real ones from
         this mock (a wrong/missing id answers with a JSON-RPC error, which
         fails the Locust request and thus the e2e test)."""
@@ -94,12 +95,17 @@ class _Handler(BaseHTTPRequestHandler):
                 "assessments": [{"id": MCP_ASSESSMENT_ID, "name": "Stg WAFR", "status": "PENDING"}],
                 "next_page_token": None,
             }
-        elif tool_name == "list_findings":
-            if arguments.get("tenant_id") not in MCP_TENANT_IDS or arguments.get("assessment_id") != MCP_ASSESSMENT_ID:
+        elif tool_name in ("tenant_resources_summary", "list_resources_by_type", "get_health_events_summary"):
+            if arguments.get("tenant_id") not in MCP_TENANT_IDS:
                 return self._reply_sse_jsonrpc(request_id, {"isError": True, "content": [
-                    {"type": "text", "text": f"unknown tenant_id/assessment_id {arguments!r}"},
+                    {"type": "text", "text": f"unknown tenant_id {arguments.get('tenant_id')!r}"},
                 ]})
-            structured = {"findings": [], "next_page_token": None}
+            if tool_name == "tenant_resources_summary":
+                structured = {"summary": {}}
+            elif tool_name == "list_resources_by_type":
+                structured = {"resources": [{"id": "res-1"}], "next_page_token": None}
+            else:
+                structured = {"events_summary": {}}
         else:
             return self._reply_sse_jsonrpc(request_id, {"isError": True, "content": [
                 {"type": "text", "text": f"unknown tool {tool_name!r}"},

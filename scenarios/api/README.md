@@ -10,7 +10,7 @@ MontyCloud API. Calls inside a batch fire in parallel; batches run in order.
 | Inventory | `scenarios/api/inventory/locustfile.py` | `mcperf/api/inventory.py` | `/org/inventory-summary` by account, region and resource type |
 | Inventory endpoint load | `scenarios/api/inventory_endpoint_load/locustfile.py` | `mcperf/api/inventory_endpoint_load.py` | Independent, continuously-paced load per Inventory endpoint (`/org/resources`, `/org/resources_paginated`, `/org/inventory-summary`, `/org/resource-governance-summary`), each with its own `weight`/throughput target instead of one shared journey |
 | Day2SDK | `scenarios/api/day2sdk/locustfile.py` | `mcperf/api/day2sdk.py` | Day2SDK public API GETs, grouped by API tag, key-pair auth |
-| MCP | `scenarios/api/mcp/locustfile.py` | `mcperf/api/mcp.py` | Day2SDK via the MCP protocol (`POST /mcp`, JSON-RPC `tools/call`): chained `list_tenants` → `list_assessments` → `list_findings` (random tenant/assessment each cycle), paced to a steady or ramped target calls/sec instead of `--users`/`--spawn-rate` |
+| MCP | `scenarios/api/mcp/locustfile.py` | `mcperf/api/mcp.py` | Day2SDK via the MCP protocol (`POST /mcp`, JSON-RPC `tools/call`): chained `list_tenants` → `list_assessments` → `tenant_resources_summary` → `list_resources_by_type` → `get_health_events_summary` (random tenant/assessment each cycle), paced to a steady or ramped target calls/sec instead of `--users`/`--spawn-rate`. `list_findings` is disabled (commented out, see `mcperf/api/mcp.py` module docstring) |
 
 Each scenario folder holds a one-call `locustfile.py` and its `config.yaml`.
 

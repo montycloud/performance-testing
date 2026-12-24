@@ -90,9 +90,10 @@ def test_day2sdk_all_tags(tmp_path):
 def test_mcp_chained_tool_calls(tmp_path):
     # Short-lived steady stage (not the shipped config's 20 rps) so the custom
     # LoadTestShape stops the run itself in a few seconds instead of waiting
-    # for run_scenario's 60s --run-time.
+    # for run_scenario's 60s --run-time. Duration must cover at least one full
+    # 5-step cycle per user (constant_pacing(1.0) -> ~1 call/sec/user).
     mcp_users = 2
-    overrides = {"mcp": {"rps_stages": [{"rps": mcp_users, "duration_seconds": 3}]}}
+    overrides = {"mcp": {"rps_stages": [{"rps": mcp_users, "duration_seconds": 6}]}}
     env = {"MCP_X_API_KEY_1": MCP_KEY, "MCP_AUTHORIZATION_1": MCP_SECRET}
     with mock_api() as (url, hits):
         proc, rows = run_scenario("mcp", tmp_path, url, overrides, env=env)
@@ -102,16 +103,22 @@ def test_mcp_chained_tool_calls(tmp_path):
 
     tenants = count(rows, "[MCP] list_tenants")
     assessments = count(rows, "[MCP] list_assessments")
-    findings = count(rows, "[MCP] list_findings")
+    resources_summary = count(rows, "[MCP] tenant_resources_summary")
+    resources_by_type = count(rows, "[MCP] list_resources_by_type")
+    health_summary = count(rows, "[MCP] get_health_events_summary")
     # One MCP call per task invocation, cycling list_tenants -> list_assessments
-    # -> list_findings per user; each user's own step sequence never gets more
-    # than one call ahead of the next step, so the gap across all mcp_users
-    # users combined is bounded by mcp_users. A failure here (rather than just
-    # an uneven count) would mean the mock rejected a chained id as unknown —
-    # i.e. the tenant_id/assessment_id threading between calls is broken.
-    assert tenants >= 1 and assessments >= 1 and findings >= 1
+    # -> tenant_resources_summary -> list_resources_by_type ->
+    # get_health_events_summary per user; each user's own step sequence never
+    # gets more than one call ahead of the next step, so the gap across all
+    # mcp_users users combined is bounded by mcp_users. A failure here (rather
+    # than just an uneven count) would mean the mock rejected a chained id as
+    # unknown -- i.e. the tenant_id threading between calls is broken.
+    assert tenants >= 1 and assessments >= 1 and resources_summary >= 1
+    assert resources_by_type >= 1 and health_summary >= 1
     assert 0 <= tenants - assessments <= mcp_users
-    assert 0 <= assessments - findings <= mcp_users
+    assert 0 <= assessments - resources_summary <= mcp_users
+    assert 0 <= resources_summary - resources_by_type <= mcp_users
+    assert 0 <= resources_by_type - health_summary <= mcp_users
 
 
 def test_journey_home_wafr_health(tmp_path):

@@ -7,11 +7,17 @@ approximates the target aggregate calls/sec. "RPS" here means raw MCP call
 throughput, not full chains/sec: a 3-call chain spread across 3 task
 invocations contributes 3 to the aggregate rate, not 1.
 
-Per-user journey (round-robin state machine, 3 calls per full cycle):
+Per-user journey (round-robin state machine, 5 calls per full cycle):
   1. list_tenants                      -> pick a random tenant id
   2. list_assessments(tenant_id)       -> pick a random assessment id
-  3. list_findings(tenant_id, assessment_id)
+  3. tenant_resources_summary(tenant_id, summary_type, region_codes)
+  4. list_resources_by_type(tenant_id, resource_type, page_size, page_number)
+  5. get_health_events_summary(tenant_id, summary_type)
   then repeat from 1. with a freshly-picked random tenant.
+
+list_findings is DISABLED (commented out below, step kept for reference) --
+re-enable by uncommenting _list_findings_step and its dispatch branch in
+run_flow.
 
 If a step's call fails or returns no items, the user logs and retries (stays
 on, or falls back to, the step that needs a fresh id) on its next pacing tick
@@ -51,7 +57,13 @@ CREDENTIAL_FIELD_NAMES = ("x_api_key", "Authorization")
 class McpConfig(ScenarioConfig):
     tenants_page_size: int = 10
     assessments_page_size: int = 10
-    findings_page_size: int = 10
+    findings_page_size: int = 10  # unused while list_findings is disabled (see module docstring)
+    resources_region_codes: tuple[str, ...] = ("us-east-1",)
+    resources_summary_type: str = "By-Region"
+    resource_type: str = "IAM_ROLE"
+    resources_page_size: int = 5
+    resources_page_number: int = 1
+    health_summary_type: str = "EVENTS_SUMMARY"
     rps_stages: tuple[RpsStage, ...] = (RpsStage(rps=1, duration_seconds=None),)
     ramp_spawn_rate: float = 10.0
 
@@ -64,6 +76,12 @@ class McpConfig(ScenarioConfig):
             tenants_page_size=int(section.get("tenants_page_size", 10)),
             assessments_page_size=int(section.get("assessments_page_size", 10)),
             findings_page_size=int(section.get("findings_page_size", 10)),
+            resources_region_codes=tuple(section.get("resources_region_codes") or ("us-east-1",)),
+            resources_summary_type=str(section.get("resources_summary_type", "By-Region")),
+            resource_type=str(section.get("resource_type", "IAM_ROLE")),
+            resources_page_size=int(section.get("resources_page_size", 5)),
+            resources_page_number=int(section.get("resources_page_number", 1)),
+            health_summary_type=str(section.get("health_summary_type", "EVENTS_SUMMARY")),
             rps_stages=parse_rps_stages(section.get("rps_stages")),
             ramp_spawn_rate=float(section.get("ramp_spawn_rate", 10.0)),
         )
@@ -110,8 +128,14 @@ class McpUser(MontyCloudUser):
             self._list_tenants_step()
         elif self._step == 1:
             self._list_assessments_step()
+        # elif self._step == 2:
+        #     self._list_findings_step()  # DISABLED -- see module docstring
+        elif self._step == 2:
+            self._tenant_resources_summary_step()
+        elif self._step == 3:
+            self._list_resources_by_type_step()
         else:
-            self._list_findings_step()
+            self._get_health_events_summary_step()
 
     def _list_tenants_step(self) -> None:
         body = self.tool_call("list_tenants", {"page_size": self.cfg.tenants_page_size})
@@ -147,14 +171,46 @@ class McpUser(MontyCloudUser):
         self._assessment_id = assessment_id
         self._step = 2
 
-    def _list_findings_step(self) -> None:
+    # DISABLED -- see module docstring. Uncomment this method and its
+    # dispatch branch in run_flow to re-enable.
+    # def _list_findings_step(self) -> None:
+    #     self.tool_call(
+    #         "list_findings",
+    #         {
+    #             "tenant_id": self._tenant_id,
+    #             "assessment_id": self._assessment_id,
+    #             "page_size": self.cfg.findings_page_size,
+    #         },
+    #     )
+    #     self._step = 0  # cycle: pick a fresh random tenant next
+
+    def _tenant_resources_summary_step(self) -> None:
         self.tool_call(
-            "list_findings",
+            "tenant_resources_summary",
             {
                 "tenant_id": self._tenant_id,
-                "assessment_id": self._assessment_id,
-                "page_size": self.cfg.findings_page_size,
+                "summary_type": self.cfg.resources_summary_type,
+                "region_codes": list(self.cfg.resources_region_codes),
             },
+        )
+        self._step = 3
+
+    def _list_resources_by_type_step(self) -> None:
+        self.tool_call(
+            "list_resources_by_type",
+            {
+                "tenant_id": self._tenant_id,
+                "resource_type": self.cfg.resource_type,
+                "page_size": self.cfg.resources_page_size,
+                "page_number": self.cfg.resources_page_number,
+            },
+        )
+        self._step = 4
+
+    def _get_health_events_summary_step(self) -> None:
+        self.tool_call(
+            "get_health_events_summary",
+            {"tenant_id": self._tenant_id, "summary_type": self.cfg.health_summary_type},
         )
         self._step = 0  # cycle: pick a fresh random tenant next
 
