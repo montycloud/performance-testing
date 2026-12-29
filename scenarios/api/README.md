@@ -160,9 +160,10 @@ original stg1 captures — batches below reflect the current product):
    (`overview_limit`/`overview_sort_by`/`overview_sort_order`), 3 "recently
    onboarded" widgets (`msp_ops.onboarded_statuses`, filtered to this month),
    a sorted/paginated `customer/aggregated/tenants` fetch,
-   `customer/tenants/filter-options`, `customer/accounts/filter-options`, and
+   `customer/tenants/filter-options`, `customer/accounts/filter-options`,
    3 account-type breakdown widgets (`msp_ops.account_type_breakdown`,
-   `msp_ops.account_type_provider`).
+   `msp_ops.account_type_provider`), and a permissions-breakdown widget
+   (`msp_ops.permissions_breakdown`, default `Basic`+`Advanced`).
 1. **(opt-in) Full dataset sweep** — `msp_ops.overview_full_scan.enabled`
    (default `false`) replicates the Overview page auto-paginating the entire
    accounts/tenants dataset in the background once `total_count` is known.
@@ -173,8 +174,10 @@ original stg1 captures — batches below reflect the current product):
    then one call per `msp_ops.views` (default `by_cloud`, `aws`, `azure`),
    sequential with think time between (tab switching). `aws`/`azure` views
    also fire a paired `tenants/filter-options?cloud_provider=<view>` call first.
-3. **Account List bootstrap** — `customer/accounts/filter-options` +
-   `customer/accounts?status=<first msp_ops.account_statuses entry>`, in parallel.
+3. **Account List bootstrap** — `customer/accounts?status=<first msp_ops.account_statuses
+   entry>` alone (confirmed via HAR capture that the landing tab does NOT
+   re-fetch `accounts/filter-options` here — it's already cached from Batch 1's
+   base `accounts/filter-options` call).
 4. **Account List status tabs** — one call per remaining `msp_ops.account_statuses`
    (default `pending`, `connection_errors`, `action_required`), sequential with think time.
 5. **Account List summary** — one call per `msp_ops.account_statuses` (parallel).
@@ -206,9 +209,10 @@ traffic, not a typo.
 
 **Unverified/open items**, flagged in code comments too: the account-type
 breakdown widget (Batch 1) has only ever been observed for `cloud_provider=aws`;
-a permissions-breakdown widget seen in the dev1 captures (`filters=[{"field":
-"permissions",...}]`, value `"Basic"` or `"Advanced"`, never both together in
-one capture) is not implemented — unclear if both values fire as a pair.
+the permissions-breakdown widget (Batch 1, `msp_ops.permissions_breakdown`) has
+only ever been observed with ONE value (`Basic` or `Advanced`) per real HAR
+session, never both together — modeled as both by default for widget coverage
+since it's unclear whether both fire as a pair or only one does.
 
 ## Adding a scenario
 

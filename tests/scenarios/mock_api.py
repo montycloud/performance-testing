@@ -87,11 +87,21 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
+class _Server(ThreadingHTTPServer):
+    # Default TCP listen backlog (5) is too small for scenarios whose batches
+    # fire a dozen+ truly parallel requests (e.g. MSP Ops' Overview bootstrap) —
+    # connections beyond the backlog get reset, surfacing as random
+    # "Response is not valid JSON" / BrokenPipeError failures unrelated to any
+    # scenario logic. Must be set as a class attribute (not after construction)
+    # since TCPServer.__init__ calls listen(request_queue_size) immediately.
+    request_queue_size = 128
+
+
 @contextmanager
 def mock_api() -> Iterator[tuple[str, Counter]]:
     """Yields (base_url, hit counter keyed by (method, path))."""
     _Handler.hits = Counter()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server = _Server(("127.0.0.1", 0), _Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}", _Handler.hits

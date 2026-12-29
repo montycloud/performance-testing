@@ -109,6 +109,10 @@ def test_msp_ops(tmp_path):
         "provider_think_time_min": 0, "provider_think_time_max": 0,
         "tenant_detail_think_time_min": 0, "tenant_detail_think_time_max": 0,
         "accounts_tab_visit_pct": 1.0,
+        # Shipped config.yaml now defaults this to true (verified against a
+        # large org's HAR) — disable here so this test keeps exercising the
+        # no-full-scan path; test_msp_ops_overview_full_scan covers enabled=True.
+        "overview_full_scan": {"enabled": False},
         "export": {"think_time_min": 0, "think_time_max": 0},
     }}
     with mock_api() as (url, hits):
@@ -124,6 +128,8 @@ def test_msp_ops(tmp_path):
     assert count(rows, "[MSPOps] customer/tenants/filter-options") == 2
     for account_type in ("MANAGEMENT", "MEMBER", "STANDALONE"):
         assert count(rows, f"[MSPOps] customer/accounts (type={account_type}, cloud_provider=aws)") == 2
+    for permission in ("Basic", "Advanced", "AuditRole"):
+        assert count(rows, f"[MSPOps] customer/accounts (permissions={permission})") == 2
     # Batch 1b (full scan) disabled by default: no extra "(page)" rows.
     assert not any("(page)" in name for name in rows)
     # Batch 2 — landing call (plain limit=pagination_limit fetch) + one call
@@ -135,9 +141,10 @@ def test_msp_ops(tmp_path):
     assert count(rows, "[MSPOps] customer/azure/tenants") == 2
     assert count(rows, "[MSPOps] customer/tenants/filter-options (cloud_provider=aws)") == 2
     assert count(rows, "[MSPOps] customer/tenants/filter-options (cloud_provider=azure)") == 2
-    # Batch 3 — accounts bootstrap (filter-options + first configured status).
-    # Batch 1 already fires one base accounts/filter-options call too (same name).
-    assert count(rows, "[MSPOps] customer/accounts/filter-options") == 2 + 2
+    # Batch 3 — accounts bootstrap (first configured status alone; no paired
+    # base accounts/filter-options call — confirmed absent from real traffic,
+    # it's already cached from Batch 1's base accounts/filter-options call).
+    assert count(rows, "[MSPOps] customer/accounts/filter-options") == 2
     assert count(rows, "[MSPOps] customer/accounts (status=connected)") == 2
     # Batch 4 — status tabs for the remaining configured statuses.
     for status in ("pending", "connection_errors", "action_required"):

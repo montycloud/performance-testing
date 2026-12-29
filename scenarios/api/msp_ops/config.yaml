@@ -2,8 +2,9 @@
 # Relative paths resolve against this file's directory.
 
 api:
-  # Or `env: stg1` (see mcperf/core/environments.py); --env on the command line wins.
-  base_url: "https://dev-api.montycloud.com"
+  # Or `base_url: "https://..."` for a one-off override (see mcperf/core/environments.py
+  # for all named envs); --env on the command line wins over either.
+  env: "qa"
   # Sent as MC_DEBUG_MODE in every signin payload (bypasses CAPTCHA checks).
   mc_debug_mode: true
   timeout_seconds: 40
@@ -34,16 +35,21 @@ report:
     dataset sweep) -> Tenant List (landing + view switches) -> Account List
     (status tabs, summary, provider filters) -> Tenant Detail -> Export.
     Run: Users: 1, spawn-rate: 1, single_journey (1 iteration/user),
-    Env: Dev, Users: Perf Test MSP OPS 3, Perftestmspops3@montycloud.com
-    Overall: 281 tenants, 1,296 accounts (765 AWS / 531 Azure).
+    Env: QA, Users: Perf Test User QA 2, Perftestqamspops2@montycloud.com
+    Org profile: B. Multi-tenant max-scale -
+    264 tenants, 1,262 accounts, AWS 1,262/Azure 0, AccountType: MEMBER 1,083 +
+    MANAGEMENT 83 + STANDALONE 96, Status: CONNECTED 1,184 + CONNECTION_LOST 67 +
+    INITIATION_FAILED 6 + PENDING 3 + DISCONNECTION_FAILED 2, Permission:
+    Advanced 1,035 + Basic 203 + AuditRole 24.
 
 msp_ops:
   # Shared by every paginated list call (limit/offset=0) outside the Overview
   # bootstrap, matches the stg1/dev1 HARs for Tenant List/Account List (10).
   pagination_limit: 10
-  # Account List status tabs cycled in Batches 3/4/5/6. First entry is paired
-  # with the bootstrap filter-options call (Batch 3/6); the rest are
-  # sequential tab switches (Batch 4). Confirmed via dev1 HAR capture.
+  # Account List status tabs cycled in Batches 3/4/5/6. First entry is the
+  # Batch 3 bootstrap call (standalone — no paired filter-options there, see
+  # Batch 3 comment below); Batch 6 pairs it with filter-options per provider;
+  # the rest are sequential tab switches (Batch 4). Confirmed via dev1 HAR capture.
   # The UI sends these lowercase values even though the stored account status
   # is "Connected" (capitalized) — replicated here to match real traffic.
   account_statuses:
@@ -101,15 +107,28 @@ msp_ops:
     - "MANAGEMENT"
     - "MEMBER"
     - "STANDALONE"
+  # Permissions-breakdown widget (limit=1, one call per value below). Fires
+  # one call per DISTINCT permission value actually present in the org
+  # (confirmed via qa-comb2a-2.har: a 3-permission-tier org fired all 3 in
+  # parallel) — same model as account_type_breakdown above. AuditRole added
+  # since this org profile (B. Multi-tenant max-scale) has 24 AuditRole
+  # accounts; omit values an org doesn't actually have to avoid pointless calls.
+  permissions_breakdown:
+    - "Basic"
+    - "Advanced"
+    - "AuditRole"
 
   # Batch 1b: the Overview page auto-fetches every remaining page of
   # accounts/aggregated-tenants in the background once total_count is known
-  # (confirmed 2/2 dev1 captures, limit=100 chunks). Disabled by default: this
-  # multiplies request volume with org size (a dev1 org with 1200+ accounts
-  # fires 12+ extra parallel GETs per iteration) — enable deliberately once
-  # you've seen the baseline load without it.
+  # (confirmed 3/3 real UI captures to always fire, not optional). Normally
+  # opt-in since it multiplies request volume with org size (a dev1 org with
+  # 1200+ accounts fires 12+ extra parallel GETs per iteration) — enabled
+  # here since this org's full_scan math was verified exact against a real
+  # HAR capture (qa-comb2a-2.har): tenants total_count=265 -> exactly 2 extra
+  # pages (offset=100,200); accounts total_count was only 83 (root-tenant-
+  # scoped, not the 1,262 org-wide figure above) so it adds 0 extra pages.
   overview_full_scan:
-    enabled: false
+    enabled: true
 
   # Batch 7 (Tenant Detail): which tenant to drill into, picked from Batch 1's
   # aggregated/tenants response — "random" (any tenant), "root" (the MSP

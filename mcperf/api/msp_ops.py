@@ -7,7 +7,10 @@ the original stg1 captures; batches below reflect the current product):
   Batch 1  Customer Overview bootstrap (parallel) — overview, accounts/summary,
            a sorted/paginated accounts fetch, 3 "recently onboarded" widgets,
            a sorted/paginated aggregated/tenants fetch, tenants/filter-options,
-           accounts/filter-options, and 3 account-type breakdown widgets.
+           accounts/filter-options, 3 account-type breakdown widgets, and a
+           permissions-breakdown widget (one call per configured value — real
+           traffic only ever shows one of Basic/Advanced per session, modeled
+           as both for coverage since it's ambiguous which/whether both fire).
            aggregated/tenants' response is captured so Batch 7 can pick a
            tenant_id from it; accounts'/tenants' responses are captured for
            the optional Batch 1b full-dataset sweep.
@@ -23,8 +26,10 @@ the original stg1 captures; batches below reflect the current product):
            with think time (user clicking tabs). aws/azure views also fire a
            paired tenants/filter-options?cloud_provider=<view> call first
            (confirmed 3/3 dev1 captures); by_cloud does not.
-  Batch 3  Account List bootstrap — accounts/filter-options + accounts for the
-           first configured status (paired, as seen in the HARs).
+  Batch 3  Account List bootstrap — customer/accounts for the first configured
+           status alone (confirmed via 2 real HAR captures that the landing
+           tab does NOT re-fetch the base accounts/filter-options call — it's
+           already cached from Batch 1).
   Batch 4  Account List — status tabs: one call per remaining configured
            status, sequential with think time (user clicking status tabs).
   Batch 5  Account List — summary: one call per configured status (parallel).
@@ -70,6 +75,11 @@ DEFAULT_ACCOUNT_STATUSES = ("connected", "pending", "connection_errors", "action
 # "Recently onboarded" Overview widgets — confirmed to exclude "pending".
 DEFAULT_ONBOARDED_STATUSES = ("connected", "connection_errors", "action_required")
 DEFAULT_ACCOUNT_TYPES = ("MANAGEMENT", "MEMBER", "STANDALONE")
+# Permissions-breakdown widget — confirmed in 5 HAR captures, but each capture
+# only ever shows ONE value ("Basic" or "Advanced"), never both together.
+# Modeled as both by default for widget coverage, same approach as
+# DEFAULT_ACCOUNT_TYPES above.
+DEFAULT_PERMISSIONS_BREAKDOWN = ("Basic", "Advanced")
 TENANT_SELECTIONS = ("random", "root", "child")
 DEFAULT_EXPORT_VIEWS = ("aggregated", "by_cloud", "aws", "azure")
 # Confirmed via a direct curl test against dev-api.montycloud.com
@@ -128,6 +138,8 @@ class MspOpsConfig(ScenarioConfig):
     # in both dev1 captures — unconfirmed whether other providers also fire one.
     account_type_provider: str = "aws"
     account_type_breakdown: tuple[str, ...] = DEFAULT_ACCOUNT_TYPES
+    # Permissions-breakdown widget — see DEFAULT_PERMISSIONS_BREAKDOWN comment above.
+    permissions_breakdown: tuple[str, ...] = DEFAULT_PERMISSIONS_BREAKDOWN
 
     # Batch 1b (opt-in, full dataset sweep). Disabled by default — replicates
     # the Overview page auto-paginating the entire accounts/tenants dataset in
@@ -184,6 +196,7 @@ class MspOpsConfig(ScenarioConfig):
             onboarded_statuses=tuple(section.get("onboarded_statuses") or DEFAULT_ONBOARDED_STATUSES),
             account_type_provider=str(section.get("account_type_provider", "aws")),
             account_type_breakdown=tuple(section.get("account_type_breakdown") or DEFAULT_ACCOUNT_TYPES),
+            permissions_breakdown=tuple(section.get("permissions_breakdown") or DEFAULT_PERMISSIONS_BREAKDOWN),
             overview_full_scan_enabled=bool(full_scan_section.get("enabled", False)),
             export_enabled=bool(export_section.get("enabled", False)),
             export_views=tuple(export_section.get("views") or DEFAULT_EXPORT_VIEWS),
@@ -259,6 +272,17 @@ class MspOpsUser(MontyCloudUser):
                 )
                 for account_type in cfg.account_type_breakdown
             ],
+            *[
+                self.call(
+                    "/analytics/api/v1/customer/accounts",
+                    f"{P} customer/accounts (permissions={permission})",
+                    {
+                        "status": "connected", "limit": 1, "offset": 0,
+                        "filters": _filter_param("permissions", "in", [permission]),
+                    },
+                )
+                for permission in cfg.permissions_breakdown
+            ],
         ])
         self.batch_think()
 
@@ -323,9 +347,11 @@ class MspOpsUser(MontyCloudUser):
             self.think(cfg.view_think_time_min, cfg.view_think_time_max)
         self.batch_think()
 
-        # Batch 3 — Account List bootstrap: filter-options + the first configured status.
+        # Batch 3 — Account List bootstrap: the first configured status alone.
+        # No paired base accounts/filter-options call — confirmed via 2 HAR
+        # captures that the Account List landing tab doesn't re-fetch it (it's
+        # already cached from Batch 1's base accounts/filter-options call).
         self.run_batch([
-            self.call("/analytics/api/v1/customer/accounts/filter-options", f"{P} customer/accounts/filter-options"),
             self.call(
                 "/analytics/api/v1/customer/accounts", f"{P} customer/accounts (status={primary_status})",
                 {"status": primary_status, "limit": cfg.pagination_limit, "offset": 0},
