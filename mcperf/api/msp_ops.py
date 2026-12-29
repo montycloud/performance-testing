@@ -8,9 +8,10 @@ the original stg1 captures; batches below reflect the current product):
            a sorted/paginated accounts fetch, 3 "recently onboarded" widgets,
            a sorted/paginated aggregated/tenants fetch, tenants/filter-options,
            accounts/filter-options, 3 account-type breakdown widgets, and a
-           permissions-breakdown widget (one call per configured value — real
-           traffic only ever shows one of Basic/Advanced per session, modeled
-           as both for coverage since it's ambiguous which/whether both fire).
+           permissions-breakdown widget (one call per configured value — fires
+           one call per DISTINCT permission value actually present in the org;
+           confirmed via a 3-permission-tier org firing Basic/Advanced/AuditRole
+           all 3 in parallel, same model as the account-type breakdown widget).
            aggregated/tenants' response is captured so Batch 7 can pick a
            tenant_id from it; accounts'/tenants' responses are captured for
            the optional Batch 1b full-dataset sweep.
@@ -75,11 +76,10 @@ DEFAULT_ACCOUNT_STATUSES = ("connected", "pending", "connection_errors", "action
 # "Recently onboarded" Overview widgets — confirmed to exclude "pending".
 DEFAULT_ONBOARDED_STATUSES = ("connected", "connection_errors", "action_required")
 DEFAULT_ACCOUNT_TYPES = ("MANAGEMENT", "MEMBER", "STANDALONE")
-# Permissions-breakdown widget — confirmed in 5 HAR captures, but each capture
-# only ever shows ONE value ("Basic" or "Advanced"), never both together.
-# Modeled as both by default for widget coverage, same approach as
-# DEFAULT_ACCOUNT_TYPES above.
-DEFAULT_PERMISSIONS_BREAKDOWN = ("Basic", "Advanced")
+# Permissions-breakdown widget — fires one call per DISTINCT permission value
+# actually present in the org (confirmed via a 3-permission-tier org firing
+# all 3 values in parallel), same model as DEFAULT_ACCOUNT_TYPES above.
+DEFAULT_PERMISSIONS_BREAKDOWN = ("Basic", "Advanced", "AuditRole")
 TENANT_SELECTIONS = ("random", "root", "child")
 DEFAULT_EXPORT_VIEWS = ("aggregated", "by_cloud", "aws", "azure")
 # Confirmed via a direct curl test against dev-api.montycloud.com
