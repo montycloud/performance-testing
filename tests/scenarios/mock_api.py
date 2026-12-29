@@ -20,6 +20,10 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 TOKEN = "test-token"
 DAY2_SECRET = "test-secret"
+MCP_KEY = "AKIDMCPTEST"
+MCP_SECRET = "mcp-test-secret"
+MCP_TENANT_IDS = ("mcp-t1", "mcp-t2")
+MCP_ASSESSMENT_ID = "mcp-a1"
 
 # Response bodies for calls whose output feeds a later call. Everything else gets {}.
 BODIES: dict[str, dict[str, Any]] = {
@@ -32,6 +36,9 @@ BODIES: dict[str, dict[str, Any]] = {
         "rows": [{"tenant_id": "tenant-1", "parent_tenant_id": ""}],
     },
     "/analytics/api/v1/customer/accounts": {"total_count": 250, "offset": 0, "limit": 10, "rows": []},
+    "/org/resources": {"Resources": [{"ResourceId": "res-1"}]},
+    "/org/resource-governance-summary": {"Summary": {}},
+    "/org/resources_paginated": {"Resources": [{"ResourceId": "res-1"}], "NextOffset": None},
 }
 SUFFIX_BODIES: dict[str, dict[str, Any]] = {
     "/assessments": {"Assessments": [{"ID": "a1"}]},
@@ -51,8 +58,72 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _reply_sse_jsonrpc(self, request_id: Any, result: dict[str, Any]) -> None:
+        """Reply like the real MCP endpoint: a single SSE `event: message` /
+        `data: {...}` frame wrapping a JSON-RPC envelope."""
+        envelope = {"jsonrpc": "2.0", "id": request_id, "result": {**result, "isError": result.get("isError", False)}}
+        text = f"event: message\ndata: {json.dumps(envelope)}\n"
+        data = text.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _handle_mcp(self, payload: dict[str, Any]) -> None:
+        """Day2SDK-via-MCP tools/call: list_tenants -> list_assessments(tenant_id)
+        -> tenant_resources_summary(tenant_id) -> list_resources_by_type(tenant_id)
+        -> get_health_events_summary(tenant_id). Validates ids threaded from
+        one call's response into the next call's arguments are real ones from
+        this mock (a wrong/missing id answers with a JSON-RPC error, which
+        fails the Locust request and thus the e2e test)."""
+        authorized = self.headers.get("x-api-key") == MCP_KEY and self.headers.get("authorization") == MCP_SECRET
+        request_id = payload.get("id")
+        if not authorized:
+            return self._reply_sse_jsonrpc(request_id, {
+                "isError": True, "content": [{"type": "text", "text": "unauthorized"}],
+            })
+
+        params = payload.get("params") or {}
+        tool_name = params.get("name")
+        arguments = params.get("arguments") or {}
+
+        if tool_name == "list_tenants":
+            tenants = [{"id": tid, "name": f"Perf Test Tenant {tid}"} for tid in MCP_TENANT_IDS]
+            structured = {"tenants": tenants, "next_page_token": None}
+        elif tool_name == "list_assessments":
+            if arguments.get("tenant_id") not in MCP_TENANT_IDS:
+                return self._reply_sse_jsonrpc(request_id, {"isError": True, "content": [
+                    {"type": "text", "text": f"unknown tenant_id {arguments.get('tenant_id')!r}"},
+                ]})
+            structured = {
+                "assessments": [{"id": MCP_ASSESSMENT_ID, "name": "Stg WAFR", "status": "PENDING"}],
+                "next_page_token": None,
+            }
+        elif tool_name in ("tenant_resources_summary", "list_resources_by_type", "get_health_events_summary"):
+            if arguments.get("tenant_id") not in MCP_TENANT_IDS:
+                return self._reply_sse_jsonrpc(request_id, {"isError": True, "content": [
+                    {"type": "text", "text": f"unknown tenant_id {arguments.get('tenant_id')!r}"},
+                ]})
+            if tool_name == "tenant_resources_summary":
+                structured = {"summary": {}}
+            elif tool_name == "list_resources_by_type":
+                structured = {"resources": [{"id": "res-1"}], "next_page_token": None}
+            else:
+                structured = {"events_summary": {}}
+        else:
+            return self._reply_sse_jsonrpc(request_id, {"isError": True, "content": [
+                {"type": "text", "text": f"unknown tool {tool_name!r}"},
+            ]})
+
+        self._reply_sse_jsonrpc(request_id, {
+            "content": [{"type": "text", "text": json.dumps(structured)}],
+            "structuredContent": structured,
+        })
+
     def do_POST(self):  # noqa: N802
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length)
         self.hits[("POST", self.path)] += 1
         if self.path == "/auth/signin":
             return self._reply(200, {"Token": TOKEN})
@@ -60,7 +131,10 @@ class _Handler(BaseHTTPRequestHandler):
             if self.headers.get("authorization") != f"Bearer {TOKEN}":
                 return self._reply(401, {})
             return self._reply(200, {"ExportId": "exp-1", "Status": "PROCESSING"})
+        if self.path == "/mcp":
+            return self._handle_mcp(json.loads(body or b"{}"))
         return self._reply(404, {})
+
 
     def do_GET(self):  # noqa: N802
         url = urlparse(self.path)
@@ -89,11 +163,13 @@ class _Handler(BaseHTTPRequestHandler):
 
 class _Server(ThreadingHTTPServer):
     # Default TCP listen backlog (5) is too small for scenarios whose batches
-    # fire a dozen+ truly parallel requests (e.g. MSP Ops' Overview bootstrap) —
-    # connections beyond the backlog get reset, surfacing as random
-    # "Response is not valid JSON" / BrokenPipeError failures unrelated to any
-    # scenario logic. Must be set as a class attribute (not after construction)
-    # since TCPServer.__init__ calls listen(request_queue_size) immediately.
+    # fire a dozen+ truly parallel requests (e.g. MSP Ops' Overview bootstrap,
+    # Inventory's Batch A firing 5 parallel GETs per user) — connections beyond
+    # the backlog get reset, surfacing as random "Response is not valid JSON" /
+    # BrokenPipeError failures unrelated to any scenario logic. Must be set as
+    # a class attribute (not after construction) since TCPServer.__init__ calls
+    # listen(request_queue_size) immediately. Scenarios only keep growing their
+    # batch sizes, so give plenty of headroom.
     request_queue_size = 128
 
 
@@ -163,5 +239,5 @@ def run_scenario(
 def _base_env() -> dict[str, str]:
     import os
 
-    # Keep the developer's own DAY2SDK_* keys out of test runs.
-    return {k: v for k, v in os.environ.items() if not k.startswith("DAY2SDK_")}
+    # Keep the developer's own DAY2SDK_*/MCP_* keys out of test runs.
+    return {k: v for k, v in os.environ.items() if not k.startswith(("DAY2SDK_", "MCP_"))}

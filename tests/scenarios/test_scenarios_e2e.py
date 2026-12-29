@@ -5,7 +5,7 @@ dropped or duplicated call in a refactor fails here.
 """
 
 import pytest
-from mock_api import DAY2_SECRET, mock_api, run_scenario
+from mock_api import DAY2_SECRET, MCP_KEY, MCP_SECRET, mock_api, run_scenario
 
 pytestmark = pytest.mark.e2e
 
@@ -22,11 +22,25 @@ def assert_clean(proc, rows):
 
 def test_inventory(tmp_path):
     with mock_api() as (url, hits):
-        proc, rows = run_scenario("inventory", tmp_path, url, {"load": {"iterations": 2}}, users=2)
+        proc, rows = run_scenario(
+            "inventory", tmp_path, url,
+            {"load": {"iterations": 2}, "inventory": {"drilldown_think_time_min": 0, "drilldown_think_time_max": 0}},
+            users=2,
+        )
     assert_clean(proc, rows)
-    # 2 users × 2 iterations × 3 summary types; one sign-in per user.
+    # Shipped config: 3 summary_types, 2 filter_resource_types, 7 drilldown_resource_types,
+    # batch_a_enabled=true. Per iteration, each summary type fires once in Batch A plus
+    # once in Batch B and once in Batch C per filter_resource_types entry (2 filters ->
+    # 1 + 2*(1+1) = 5 times/iteration). 2 users x 2 iterations x 5 = 20.
     for summary_type in ("by-account", "by-region", "by-resourcetype"):
-        assert count(rows, f"[Inventory] inventory-summary ({summary_type})") == 4
+        assert count(rows, f"[Inventory] inventory-summary ({summary_type})") == 20
+    # Batch A only -> 1/iteration -> 2 users x 2 iterations = 4.
+    assert count(rows, "[Inventory] resources") == 4
+    # Batch A (1) + Batch C once per filter (2) = 3/iteration -> 2 users x 2 iterations x 3 = 12.
+    assert count(rows, "[Inventory] resource-governance-summary") == 12
+    # Batch D fires once per drilldown type per iteration -> 2 users x 2 iterations = 4 each.
+    for resource_type in ("Instance", "Image", "Workspace", "NotebookInstance", "Volume", "Snapshot", "S3"):
+        assert count(rows, f"[Inventory] resources_paginated ({resource_type})") == 4
     assert count(rows, "[Auth] /auth/signin") == 2
     reports = list(tmp_path.glob("custom_inventory_*.html"))
     assert len(reports) == 1
@@ -216,6 +230,40 @@ def test_msp_ops_export(tmp_path):
         assert hits[("POST", f"/analytics/api/v1/customer/{view}/accounts/export")] == 1
     # by_cloud / azure not in the configured export views: no calls fired.
     assert not any("by_cloud/tenants/export" in name or "azure/tenants/export" in name for name in rows)
+
+
+def test_mcp_chained_tool_calls(tmp_path):
+    # Short-lived steady stage (not the shipped config's 20 rps) so the custom
+    # LoadTestShape stops the run itself in a few seconds instead of waiting
+    # for run_scenario's 60s --run-time. Duration must cover at least one full
+    # 5-step cycle per user (constant_pacing(1.0) -> ~1 call/sec/user).
+    mcp_users = 2
+    overrides = {"mcp": {"rps_stages": [{"rps": mcp_users, "duration_seconds": 6}]}}
+    env = {"MCP_X_API_KEY_1": MCP_KEY, "MCP_AUTHORIZATION_1": MCP_SECRET}
+    with mock_api() as (url, hits):
+        proc, rows = run_scenario("mcp", tmp_path, url, overrides, env=env)
+    assert_clean(proc, rows)
+    assert ("POST", "/auth/signin") not in hits  # key-pair auth, no sign-in
+    assert ("POST", "/mcp") in hits
+
+    tenants = count(rows, "[MCP] list_tenants")
+    assessments = count(rows, "[MCP] list_assessments")
+    resources_summary = count(rows, "[MCP] tenant_resources_summary")
+    resources_by_type = count(rows, "[MCP] list_resources_by_type")
+    health_summary = count(rows, "[MCP] get_health_events_summary")
+    # One MCP call per task invocation, cycling list_tenants -> list_assessments
+    # -> tenant_resources_summary -> list_resources_by_type ->
+    # get_health_events_summary per user; each user's own step sequence never
+    # gets more than one call ahead of the next step, so the gap across all
+    # mcp_users users combined is bounded by mcp_users. A failure here (rather
+    # than just an uneven count) would mean the mock rejected a chained id as
+    # unknown -- i.e. the tenant_id threading between calls is broken.
+    assert tenants >= 1 and assessments >= 1 and resources_summary >= 1
+    assert resources_by_type >= 1 and health_summary >= 1
+    assert 0 <= tenants - assessments <= mcp_users
+    assert 0 <= assessments - resources_summary <= mcp_users
+    assert 0 <= resources_summary - resources_by_type <= mcp_users
+    assert 0 <= resources_by_type - health_summary <= mcp_users
 
 
 def test_journey_home_wafr_health(tmp_path):

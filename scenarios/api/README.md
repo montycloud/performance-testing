@@ -8,8 +8,10 @@ MontyCloud API. Calls inside a batch fire in parallel; batches run in order.
 | Main journey | `scenarios/api/journey/locustfile.py` | `mcperf/api/journey.py`, `mcperf/api/pages/`, `mcperf/api/chat.py` | Home Page → WAFR → optional Health Events → optional AI Chat (WebSocket) |
 | Cost Dashboard | `scenarios/api/cost_dashboard/locustfile.py` | `mcperf/api/cost_dashboard.py` | 4 batches, Total Spend and Spend Trend once per date-range preset; optional v1-vs-v2 Redshift Data API A/B comparison |
 | Inventory | `scenarios/api/inventory/locustfile.py` | `mcperf/api/inventory.py` | `/org/inventory-summary` by account, region and resource type |
+| Inventory endpoint load | `scenarios/api/inventory_endpoint_load/locustfile.py` | `mcperf/api/inventory_endpoint_load.py` | Independent, continuously-paced load per Inventory endpoint (`/org/resources`, `/org/resources_paginated`, `/org/inventory-summary`, `/org/resource-governance-summary`), each with its own `weight`/throughput target instead of one shared journey |
 | Day2SDK | `scenarios/api/day2sdk/locustfile.py` | `mcperf/api/day2sdk.py` | Day2SDK public API GETs, grouped by API tag, key-pair auth |
 | MSP Ops | `scenarios/api/msp_ops/locustfile.py` | `mcperf/api/msp_ops.py` | 8 batches: Customer Overview (widgets, opt-in full scan), Tenant List (view switches), Account List (4 status tabs, summary, provider filters), Tenant Detail, Export (last batch, enabled by default) |
+| MCP | `scenarios/api/mcp/locustfile.py` | `mcperf/api/mcp.py` | Day2SDK via the MCP protocol (`POST /mcp`, JSON-RPC `tools/call`): chained `list_tenants` → `list_assessments` → `tenant_resources_summary` → `list_resources_by_type` → `get_health_events_summary` (random tenant/assessment each cycle), paced to a steady or ramped target calls/sec instead of `--users`/`--spawn-rate`. `list_findings` is disabled (commented out, see `mcperf/api/mcp.py` module docstring) |
 
 Each scenario folder holds a one-call `locustfile.py` and its `config.yaml`.
 
@@ -27,7 +29,10 @@ cp scenarios/api/users.csv.example scenarios/api/users.csv
 
 Fill in `users.csv` (gitignored). Columns: `Name, Email, Password, New Password`.
 Sign-in uses `Email` + `New Password`, falling back to `Password`. Day2SDK uses
-key pairs from `scenarios/api/day2sdk/.env` instead (see its `.env.example`).
+key pairs from `scenarios/api/day2sdk/.env` instead (see its `.env.example`),
+and MCP uses its own key pairs from `scenarios/api/mcp/.env` (see its
+`.env.example`) — `MCP_X_API_KEY_N` / `MCP_AUTHORIZATION_N`, named after the
+actual header names rather than Day2SDK's `AccessKey`/`SecretKey` wording.
 
 ## Running
 
@@ -55,6 +60,37 @@ Drop `--headless` to use the web UI at http://localhost:8089.
 
 `load.user_count` is how many CSV rows are loaded; `--users` is concurrency.
 With `user_count: 10` and `--users 20`, the 10 accounts are reused round-robin.
+
+### Target-rate scenarios (MCP)
+
+The MCP scenario doesn't take `--users`/`--spawn-rate` at all — it targets a
+steady or ramped aggregate request rate instead, via `mcp.rps_stages` in its
+`config.yaml`:
+
+```yaml
+mcp:
+  rps_stages:
+    - rps: 20
+      duration_seconds: null   # steady; run until --run-time or Ctrl-C
+    # - rps: 5                # ramp example instead of the steady stage above
+    #   duration_seconds: 60
+    # - rps: 10
+    #   duration_seconds: 60
+```
+
+```bash
+python -m locust -f scenarios/api/mcp/locustfile.py --headless --env stg1 \
+  --csv reports/mcp --html reports/mcp.html
+```
+
+A custom `LoadTestShape` (`mcperf/locust/rps_shape.py`) sets the simulated
+user count to the active stage's `rps` and paces each user with
+`constant_pacing(1.0)` between individual MCP calls, so aggregate throughput
+approximates `rps` calls/sec (an approximation, not an exact token-bucket —
+it degrades if backend latency exceeds ~1s per call). A ramp's last stage
+ending stops the test automatically; only the *last* stage may omit
+`duration_seconds`. Pass `--rps <N>` for a quick ad hoc steady run instead of
+editing `config.yaml`.
 
 ## Sweeps
 
@@ -99,7 +135,7 @@ python -m mcperf.reporting.locust_report --csv reports/journey_stats.csv
 ```
 
 Every request name starts with a section prefix — `[Auth]`, `[HomePage]`, `[WAFR]`,
-`[Health]`, `[Chat]`, `[Cost]`, `[Inventory]`, `[Day2SDK]`, `[MSPOps]` — and the custom report
+`[Health]`, `[Chat]`, `[Cost]`, `[Inventory]`, `[Day2SDK]`, `[MSPOps]`, `[MCP]` — and the custom report
 groups rows by it. URLs with IDs use template names (`.../workload/{id}/findings`)
 so repeated calls aggregate.
 
@@ -232,6 +268,7 @@ since it's unclear whether both fire as a pair or only one does.
 | `Users CSV not found` | Create `scenarios/api/users.csv`, or fix `load.users_csv` |
 | `signin failed: HTTP 401` | Check `Email` / `New Password` in the CSV |
 | `No DAY2SDK credentials found` | Add key pairs to `scenarios/api/day2sdk/.env` |
+| `No MCP credentials found` | Add key pairs to `scenarios/api/mcp/.env` |
 | `No WAFR workloads returned` | The user has no PENDING workloads in that environment |
 | No custom HTML report | Pass `--csv <prefix>` |
 | `chat.ws_base_url is not configured` | Set it, or disable chat |

@@ -2,7 +2,9 @@
 
 Two sources exist today:
   load_users_csv        — Email / Password / New Password rows (sign-in users)
-  load_env_credentials  — numbered {PREFIX}_ACCESS_KEY_<N> / _SECRET_KEY_<N> pairs
+  load_env_credentials  — numbered {PREFIX}_{KEY_A}_<N> / {PREFIX}_{KEY_B}_<N>
+                          pairs (key/field names configurable per scenario,
+                          default ACCESS_KEY/SECRET_KEY -> AccessKey/SecretKey)
 
 UserClaimer hands rows out round-robin, so --users larger than the row count
 recycles credentials instead of failing.
@@ -56,27 +58,39 @@ class UserClaimer:
         return self._users[idx]
 
 
-def load_env_credentials(prefix: str) -> list[dict[str, str]]:
-    """Scan os.environ for numbered {prefix}_ACCESS_KEY_<N> / {prefix}_SECRET_KEY_<N> pairs.
+def load_env_credentials(
+    prefix: str,
+    key_names: tuple[str, str] = ("ACCESS_KEY", "SECRET_KEY"),
+    field_names: tuple[str, str] = ("AccessKey", "SecretKey"),
+) -> list[dict[str, str]]:
+    """Scan os.environ for numbered {prefix}_{key_names[0]}_<N> / {prefix}_{key_names[1]}_<N> pairs.
+
+    *key_names* is the env-var naming (defaults to Day2SDK's ACCESS_KEY/SECRET_KEY);
+    *field_names* is how each pair is keyed in the returned dicts (defaults to
+    AccessKey/SecretKey). A scenario whose dev-code convention names
+    credentials after the actual header names (e.g. x_api_key/Authorization)
+    can pass its own key_names/field_names instead of duplicating this loader.
 
     Keeping key pairs in .env (not a CSV) avoids committing secrets to the repo.
     """
-    pattern = re.compile(rf"^{re.escape(prefix)}_ACCESS_KEY_(\d+)$")
+    key_a, key_b = key_names
+    field_a, field_b = field_names
+    pattern = re.compile(rf"^{re.escape(prefix)}_{re.escape(key_a)}_(\d+)$")
     indices = sorted({int(m.group(1)) for key in os.environ if (m := pattern.match(key))})
 
     creds: list[dict[str, str]] = []
     for idx in indices:
-        access_key = os.environ.get(f"{prefix}_ACCESS_KEY_{idx}", "").strip()
-        secret_key = os.environ.get(f"{prefix}_SECRET_KEY_{idx}", "").strip()
-        if not access_key or not secret_key:
-            logger.warning("Skipping %s credential #%d: missing AccessKey or SecretKey.", prefix, idx)
+        value_a = os.environ.get(f"{prefix}_{key_a}_{idx}", "").strip()
+        value_b = os.environ.get(f"{prefix}_{key_b}_{idx}", "").strip()
+        if not value_a or not value_b:
+            logger.warning("Skipping %s credential #%d: missing %s or %s.", prefix, idx, field_a, field_b)
             continue
-        creds.append({"AccessKey": access_key, "SecretKey": secret_key})
+        creds.append({field_a: value_a, field_b: value_b})
 
     if not creds:
         raise ValueError(
             f"No {prefix} credentials found in environment. Set "
-            f"{prefix}_ACCESS_KEY_1 / {prefix}_SECRET_KEY_1 (and _2, _3, ...) in .env."
+            f"{prefix}_{key_a}_1 / {prefix}_{key_b}_1 (and _2, _3, ...) in .env."
         )
     logger.info("Loaded %d %s credential pair(s) from environment.", len(creds), prefix)
     return creds

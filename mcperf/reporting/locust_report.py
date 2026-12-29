@@ -324,6 +324,7 @@ def _throughput_section_html(
     inventory_rows: List[Dict],
     day2sdk_rows: List[Dict],
     msp_ops_rows: List[Dict],
+    mcp_rows: List[Dict],
     duration_s: Optional[float],
 ) -> str:
     """Render the per-section throughput breakdown table."""
@@ -348,6 +349,7 @@ def _throughput_section_html(
         ("Inventory",      "dot-inventory", inventory_rows),
         ("Day2SDK",        "dot-day2sdk", day2sdk_rows),
         ("MSP Ops",        "dot-msp-ops", msp_ops_rows),
+        ("MCP",            "dot-mcp",    mcp_rows),
     ]
     tbody = ""
     for label, cls, rows in sections:
@@ -364,7 +366,7 @@ def _throughput_section_html(
     # Totals
     t, f, s, fp, rps, srps, avg = _stats(
         auth_rows + home_rows + wafr_rows + health_rows + chat_rows + cost_rows
-        + inventory_rows + day2sdk_rows + msp_ops_rows
+        + inventory_rows + day2sdk_rows + msp_ops_rows + mcp_rows
     )
     fcls = ' class="fail"' if f > 0 else ""
     tbody += (
@@ -522,6 +524,7 @@ section { margin-bottom: 48px; }
 .section-title.inventory { border-left-color: #d97706; background: #fffbeb; }
 .section-title.day2sdk { border-left-color: #4338ca; background: #eef2ff; }
 .section-title.msp-ops { border-left-color: #0d9488; background: #f0fdfa; }
+.section-title.mcp     { border-left-color: #0d9488; background: #f0fdfa; }
 .badge { font-size: .72rem; background: rgba(0,0,0,.12);
          border-radius: 12px; padding: 2px 9px; font-weight: 600; }
 
@@ -563,6 +566,7 @@ footer { text-align: center; color: #aaa; font-size: .75rem; padding: 28px; }
 .dot-inventory { color: #d97706; font-size: 1.1em; }
 .dot-day2sdk { color: #4338ca; font-size: 1.1em; }
 .dot-msp-ops { color: #0d9488; font-size: 1.1em; }
+.dot-mcp    { color: #0d9488; font-size: 1.1em; }
 .dot-total  { color: #0891b2; font-size: 1.1em; }
 
 /* Critical issues section */
@@ -649,6 +653,7 @@ def _full_html(
     inventory_rows: List[Dict],
     day2sdk_rows: List[Dict],
     msp_ops_rows: List[Dict],
+    mcp_rows: List[Dict],
     aggregated_row: Optional[Dict],
     description: str = "",
     config_data: Optional[Dict] = None,
@@ -656,7 +661,7 @@ def _full_html(
 ) -> str:
     all_rows = (
         auth_rows + home_rows + wafr_rows + health_rows + chat_rows + cost_rows
-        + inventory_rows + day2sdk_rows + msp_ops_rows
+        + inventory_rows + day2sdk_rows + msp_ops_rows + mcp_rows
     )
     overall = _summary_totals(all_rows)
     hp_sum  = _summary_totals(home_rows)
@@ -668,6 +673,7 @@ def _full_html(
     inventory_sum = _summary_totals(inventory_rows)
     day2sdk_sum = _summary_totals(day2sdk_rows)
     msp_ops_sum = _summary_totals(msp_ops_rows)
+    mcp_sum = _summary_totals(mcp_rows)
 
     duration_s = _duration_from_aggregated(aggregated_row)
 
@@ -702,6 +708,7 @@ def _full_html(
         _card("Inventory",             inventory_sum["reqs"], f"avg {inventory_sum['avg_rt']} · {inventory_sum['fail_pct']} fail"),
         _card("Day2SDK",               day2sdk_sum["reqs"], f"avg {day2sdk_sum['avg_rt']} · {day2sdk_sum['fail_pct']} fail"),
         _card("MSP Ops",               msp_ops_sum["reqs"], f"avg {msp_ops_sum['avg_rt']} · {msp_ops_sum['fail_pct']} fail"),
+        _card("MCP",                   mcp_sum["reqs"], f"avg {mcp_sum['avg_rt']} · {mcp_sum['fail_pct']} fail"),
         _card("Session Continuations", str(_st_total),   _st_sub),
     ])
 
@@ -740,7 +747,7 @@ def _full_html(
 </header>
 <main>
     <div class="cards">{cards_html}</div>
-    {_throughput_section_html(auth_rows, home_rows, wafr_rows, health_rows, chat_rows, cost_rows, inventory_rows, day2sdk_rows, msp_ops_rows, duration_s)}
+    {_throughput_section_html(auth_rows, home_rows, wafr_rows, health_rows, chat_rows, cost_rows, inventory_rows, day2sdk_rows, msp_ops_rows, mcp_rows, duration_s)}
   {_critical_failures_section_html(all_rows)}
   {_section("Authentication", "auth", auth_rows, "No [Auth] data found.")}
   {_section("Home Page", "",     home_rows, "No [HomePage] data found.")}
@@ -751,6 +758,7 @@ def _full_html(
   {_section("Inventory", "inventory", inventory_rows, "No [Inventory] data found.")}
   {_section("Day2SDK", "day2sdk", day2sdk_rows, "No [Day2SDK] data found.")}
   {_section("MSP Ops", "msp-ops", msp_ops_rows, "No [MSPOps] data found.")}
+  {_section("MCP", "mcp", mcp_rows, "No [MCP] data found.")}
   {_session_timeout_section_html(session_timeout_stats or {})}
   {config_html}
 </main>
@@ -825,6 +833,7 @@ def generate(
     inventory_rows: List[Dict] = []
     day2sdk_rows: List[Dict] = []
     msp_ops_rows: List[Dict] = []
+    mcp_rows: List[Dict] = []
 
     for row in all_rows:
         name = row.get(_COL_NAME, "")
@@ -849,12 +858,14 @@ def generate(
             day2sdk_rows.append(row)
         elif name.startswith("[MSPOps]"):
             msp_ops_rows.append(row)
+        elif name.startswith("[MCP]"):
+            mcp_rows.append(row)
         # rows with unknown prefixes are silently ignored
 
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     html = _full_html(
         generated_at, stats_csv, auth_rows, home_rows, wafr_rows, health_rows, chat_rows,
-        cost_rows, inventory_rows, day2sdk_rows, msp_ops_rows,
+        cost_rows, inventory_rows, day2sdk_rows, msp_ops_rows, mcp_rows,
         aggregated_row,
         description=description,
         config_data=config_data,

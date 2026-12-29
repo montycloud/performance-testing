@@ -26,7 +26,7 @@ real test users. It is gitignored; never commit credentials.
 | Tool | Run | Code | Status |
 |---|---|---|---|
 | AWS resource generator (CloudFormation) | `python -m mcperf.cfn <create\|scale\|delete\|status>` | `mcperf/cfn/` · [README](mcperf/cfn/README.md) | migrated |
-| API load tests: main journey (Home, WAFR, Health, AI Chat), Cost Dashboard, Inventory, Day2SDK | `locust -f scenarios/api/<scenario>/locustfile.py` · [README](scenarios/api/README.md) | `mcperf/api/` | migrated |
+| API load tests: main journey (Home, WAFR, Health, AI Chat), Cost Dashboard, Inventory, Day2SDK, MCP | `locust -f scenarios/api/<scenario>/locustfile.py` · [README](scenarios/api/README.md) | `mcperf/api/` | migrated |
 | Sweeps: user-count ramp, chat-query sweep, sweep summary | `python -m mcperf.runners.<users_sweep\|chat_sweep\|execution_summary>` | `mcperf/runners/` | moved; merge in phase 4 |
 | Security Bot rescan test | see [Security_bot/README.md](Security_bot/README.md) | `Security_bot/` | phase 5 (moves under `mcperf/api/`) |
 | Knowledge Base upload test | see [knowledgebase/loadtest/README.md](knowledgebase/loadtest/README.md) | `knowledgebase/loadtest/` | phase 5 |

@@ -43,3 +43,12 @@ def test_env_credentials(monkeypatch):
 def test_env_credentials_none_found():
     with pytest.raises(ValueError, match="NOPE_ACCESS_KEY_1"):
         load_env_credentials("NOPE")
+
+
+def test_env_credentials_custom_key_and_field_names(monkeypatch):
+    monkeypatch.setenv("MCP_X_API_KEY_1", "key1")
+    monkeypatch.setenv("MCP_AUTHORIZATION_1", "auth1")
+    creds = load_env_credentials(
+        "MCP", key_names=("X_API_KEY", "AUTHORIZATION"), field_names=("x_api_key", "Authorization"),
+    )
+    assert creds == [{"x_api_key": "key1", "Authorization": "auth1"}]
