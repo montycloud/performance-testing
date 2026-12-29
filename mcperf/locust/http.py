@@ -125,14 +125,21 @@ def authenticated_post(
     timeout: int,
     log: logging.Logger | None = None,
     json_body: Any | None = None,
+    bearer: bool = True,
 ) -> dict[str, Any]:
-    """POST with the session token. Returns the parsed JSON body, or {} on error."""
+    """POST with the session token. Returns the parsed JSON body, or {} on error.
+
+    *bearer* controls the auth header scheme: True (default) sends the standard
+    "Bearer <token>" scheme (confirmed via curl for MSP Ops export). Some POST
+    endpoints instead expect the same raw-token header as every GET call (e.g.
+    Resource Drilldown's /org/resourcetags, /org/resourcetags_count — read-only
+    "getTagList" queries that just can't fit their filters in a query string) —
+    pass bearer=False for those.
+    """
     log = log or _default_logger
-    # Unlike authenticated_get's raw-token header, POST endpoints (currently
-    # only MSP Ops export) were confirmed via curl to require the standard
-    # "Bearer <token>" scheme — safe to diverge here since authenticated_post
-    # has no other callers today.
-    headers: dict[str, str] = {"authorization": f"Bearer {token}"} if token else {}
+    headers: dict[str, str] = {}
+    if token:
+        headers["authorization"] = f"Bearer {token}" if bearer else token
 
     body: dict[str, Any] = {}
     with client.post(

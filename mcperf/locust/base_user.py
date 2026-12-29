@@ -134,9 +134,10 @@ class MontyCloudUser(HttpUser):
             self.client, self.token, path, name, self.cfg.api.timeout, self.log, params=params,
         )
 
-    def api_post(self, path: str, name: str, json_body: Any | None = None) -> dict[str, Any]:
+    def api_post(self, path: str, name: str, json_body: Any | None = None, bearer: bool = True) -> dict[str, Any]:
         return authenticated_post(
-            self.client, self.token, path, name, self.cfg.api.timeout, self.log, json_body=json_body,
+            self.client, self.token, path, name, self.cfg.api.timeout, self.log,
+            json_body=json_body, bearer=bearer,
         )
 
     @property
@@ -152,9 +153,9 @@ class MontyCloudUser(HttpUser):
         """A not-yet-sent GET, for building batches without lambdas."""
         return partial(self.api_get, path, name, params)
 
-    def call_post(self, path: str, name: str, json_body: Any | None = None) -> Callable[[], dict[str, Any]]:
+    def call_post(self, path: str, name: str, json_body: Any | None = None, bearer: bool = True) -> Callable[[], dict[str, Any]]:
         """A not-yet-sent POST, for building batches without lambdas."""
-        return partial(self.api_post, path, name, json_body)
+        return partial(self.api_post, path, name, json_body, bearer)
 
     def run_batch(self, callables: Iterable[Callable[[], object]]) -> None:
         run_batch(callables)

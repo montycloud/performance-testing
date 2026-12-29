@@ -47,6 +47,25 @@ def test_inventory(tmp_path):
     assert "inventory-summary (by-region)" in reports[0].read_text(encoding="utf-8")
 
 
+def test_resource_drilldown(tmp_path):
+    with mock_api() as (url, hits):
+        proc, rows = run_scenario("resource_drilldown", tmp_path, url, {"load": {"iterations": 2}}, users=1)
+    assert_clean(proc, rows)
+    # 1 user x 2 iterations: VPC + CFN groups each fire resources_paginated once
+    # (different ResourceType per group) plus the shared "resources" call.
+    assert count(rows, "[Inventory] resources_paginated (Vpc)") == 2
+    assert count(rows, "[Inventory] resources_paginated (Cfn)") == 2
+    assert count(rows, "[Inventory] resources") == 4  # once per group (VPC + CFN) per iteration
+    # Tags group: 2x resourcetags + 2x resourcetags_count per iteration.
+    assert count(rows, "[Inventory] resourcetags") == 4
+    assert count(rows, "[Inventory] resourcetags_count") == 4
+    assert hits[("POST", "/org/resourcetags")] == 4
+    assert hits[("POST", "/org/resourcetags_count")] == 4
+    reports = list(tmp_path.glob("custom_resource_drilldown_*.html"))
+    assert len(reports) == 1
+    assert "Inventory" in reports[0].read_text(encoding="utf-8")
+
+
 def test_cost_dashboard(tmp_path):
     overrides = {"cost_dashboard": {
         "preset_think_time_min": 0, "preset_think_time_max": 0,

@@ -9,6 +9,7 @@ MontyCloud API. Calls inside a batch fire in parallel; batches run in order.
 | Cost Dashboard | `scenarios/api/cost_dashboard/locustfile.py` | `mcperf/api/cost_dashboard.py` | 4 batches, Total Spend and Spend Trend once per date-range preset; optional v1-vs-v2 Redshift Data API A/B comparison |
 | Inventory | `scenarios/api/inventory/locustfile.py` | `mcperf/api/inventory.py` | `/org/inventory-summary` by account, region and resource type |
 | Inventory endpoint load | `scenarios/api/inventory_endpoint_load/locustfile.py` | `mcperf/api/inventory_endpoint_load.py` | Independent, continuously-paced load per Inventory endpoint (`/org/resources`, `/org/resources_paginated`, `/org/inventory-summary`, `/org/resource-governance-summary`), each with its own `weight`/throughput target instead of one shared journey |
+| Resource Drilldown | `scenarios/api/resource_drilldown/locustfile.py` | `mcperf/api/resource_drilldown.py` | Inventory page VPC → CFN → Tags drilldown tabs: 2 sequential resource-type groups (`resources_paginated` + `resources`, parallel) then a Tags group (2x `resourcetags` + 2x `resourcetags_count`, parallel, raw-token POST auth) |
 | Day2SDK | `scenarios/api/day2sdk/locustfile.py` | `mcperf/api/day2sdk.py` | Day2SDK public API GETs, grouped by API tag, key-pair auth |
 | MSP Ops | `scenarios/api/msp_ops/locustfile.py` | `mcperf/api/msp_ops.py` | 8 batches: Customer Overview (widgets, opt-in full scan), Tenant List (view switches), Account List (4 status tabs, summary, provider filters), Tenant Detail, Export (last batch, enabled by default) |
 | MCP | `scenarios/api/mcp/locustfile.py` | `mcperf/api/mcp.py` | Day2SDK via the MCP protocol (`POST /mcp`, JSON-RPC `tools/call`): chained `list_tenants` → `list_assessments` → `tenant_resources_summary` → `list_resources_by_type` → `get_health_events_summary` (random tenant/assessment each cycle), paced to a steady or ramped target calls/sec instead of `--users`/`--spawn-rate`. `list_findings` is disabled (commented out, see `mcperf/api/mcp.py` module docstring) |
@@ -249,6 +250,34 @@ the permissions-breakdown widget (Batch 1, `msp_ops.permissions_breakdown`) has
 only ever been observed with ONE value (`Basic` or `Advanced`) per real HAR
 session, never both together — modeled as both by default for widget coverage
 since it's unclear whether both fire as a pair or only one does.
+
+## Resource Drilldown details
+
+Ported from the old (pre-restructure) `resource_drilldown_locustfile.py`.
+Simulates a user clicking through the Inventory page's VPC → CFN → Tags
+resource-type drilldown tabs, derived from HAR analysis. Three groups run
+strictly sequentially, each group's calls firing in parallel:
+
+1. **VPC group** — `GET /org/resources_paginated` (`ResourceType=Vpc`) +
+   `GET /org/resources` (`ResourceType=resource_drilldown.batch_a_org_resource_type`).
+2. **CFN group** — same pair, `ResourceType=Cfn`.
+3. **Tags group** — 2x `POST /org/resourcetags` + 2x `POST /org/resourcetags_count`.
+   Both endpoints dispatch to a read-only `getTagList` query server-side despite
+   using POST (their filter payload doesn't fit a URL query string) — the two
+   near-identical payloads per endpoint are both fired intentionally, replicating
+   the real duplicate-call pattern observed in the HAR rather than deduping it.
+   Unlike MSP Ops' export POSTs (`Bearer <token>`, confirmed via curl), these two
+   endpoints use the framework's normal raw-token auth header, same as every GET
+   call — so `call_post(..., bearer=False)` is used here (see
+   `mcperf/locust/http.py`'s `authenticated_post(bearer=...)`).
+
+Request names are prefixed `[Inventory]` (same page/domain as
+`mcperf/api/inventory.py`) so they land in the existing Inventory report
+section — no `mcperf/reporting/locust_report.py` changes needed.
+
+> **Known backend behavior** (from the original HAR-derived investigation):
+> `/org/resourcetags` has been observed to return HTTP 504 under load in QA —
+> a genuine backend characteristic this test surfaces, not a test bug.
 
 ## Adding a scenario
 

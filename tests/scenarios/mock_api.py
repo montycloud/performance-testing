@@ -133,6 +133,12 @@ class _Handler(BaseHTTPRequestHandler):
             return self._reply(200, {"ExportId": "exp-1", "Status": "PROCESSING"})
         if self.path == "/mcp":
             return self._handle_mcp(json.loads(body or b"{}"))
+        if self.path in ("/org/resourcetags", "/org/resourcetags_count"):
+            if self.headers.get("authorization") != TOKEN:
+                return self._reply(401, {})
+            if self.path == "/org/resourcetags":
+                return self._reply(200, {"Tags": [{"Key": "Environment", "Values": ["prod"]}]})
+            return self._reply(200, {"Count": 1})
         return self._reply(404, {})
 
 
